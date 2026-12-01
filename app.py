@@ -1,16 +1,18 @@
-from datetime import date
 from pathlib import Path
+from sqlite3 import Error as SQLiteError
 
-from dash import Dash, Input, Output, State, callback, dash_table, dcc, html, no_update
+from dash import Dash, Input, Output, State, ctx, dash_table, dcc, html, no_update
 from dash.exceptions import PreventUpdate
 from dash.dash_table.Format import Format, Scheme
 from flask import send_from_directory
 
 from charts import cash_chart, correlation_chart, donation_chart, empty_figure, expense_chart
-from data import CHANNELS, aggregate, parse_upload, select_records
+from data import CHANNELS, aggregate, display_amount, display_date, parse_upload, select_records
+from snapshots import SnapshotStore
 
 
-app = Dash(__name__, title="Вместе в школу | Дашборд помощи")
+app = Dash(__name__, title="Вместе в школу | Дашборд помощи",
+           meta_tags=[{"name": "referrer", "content": "no-referrer"}])
 app.server.config["MAX_CONTENT_LENGTH"] = 8 * 1024 * 1024
 DATA_DIR = Path(__file__).resolve().parent / "data"
 
@@ -63,6 +65,7 @@ def summary_panel():
 
 
 app.layout = html.Main([
+    dcc.Location(id="dashboard-url", refresh=False),
     html.Header([
         html.H1("Вместе в школу"),
         html.P("Аналитика взносов, закупок и выдачи школьных вещей семьям"),
@@ -113,32 +116,33 @@ def download_example():
     return send_from_directory(DATA_DIR, "example.csv", as_attachment=True)
 
 
-def display_date(value):
-    return date.fromisoformat(value).strftime("%d.%m.%Y")
-
-
-def display_amount(cents):
-    rubles, kopecks = divmod(cents, 100)
-    integer = f"{rubles:,}".replace(",", " ")
-    return f"{integer},{kopecks:02d} ₽" if kopecks else f"{integer} ₽"
-
-
-@callback(
+@app.callback(
     Output("dataset", "data"), Output("upload-status", "children"),
     Output("upload-status", "className"), Output("categories", "options"),
     Output("categories", "value"), Output("channels", "options"),
     Output("channels", "value"), Output("period", "value"),
-    Input("csv-upload", "contents"), State("csv-upload", "filename"),
-    prevent_initial_call=True,
+    Input("csv-upload", "contents"), Input("dashboard-url", "hash"),
+    State("csv-upload", "filename"),
 )
-def load_data(contents, filename):
-    if contents is None:
+def load_data(contents, url_hash, filename):
+    if ctx.triggered_id == "csv-upload" and contents is not None:
+        try:
+            records = parse_upload(contents, filename)
+        except ValueError as error:
+            return (no_update, str(error), "upload-error", no_update, no_update,
+                    no_update, no_update, no_update)
+    elif url_hash and url_hash.startswith("#view="):
+        try:
+            snapshot = SnapshotStore.from_env().for_link(url_hash.removeprefix("#view="))
+        except (OSError, SQLiteError):
+            app.server.logger.exception("Не удалось прочитать снимок данных")
+            return None, "Хранилище дашборда недоступно.", "upload-error", [], [], [], [], "all"
+        if snapshot is None:
+            return (None, "Ссылка истекла или была заменена. Запросите /dashboard в боте.",
+                    "upload-error", [], [], [], [], "all")
+        records, filename = snapshot.records, snapshot.label
+    else:
         raise PreventUpdate
-    try:
-        records = parse_upload(contents, filename)
-    except ValueError as error:
-        return (no_update, str(error), "upload-error", no_update, no_update,
-                no_update, no_update, no_update)
 
     dates = [record["date"] for record in records]
     categories = sorted({record["category"] for record in records}, key=str.casefold)
@@ -150,7 +154,7 @@ def load_data(contents, filename):
     return records, status, "upload-success", categories, [], options, [], "all"
 
 
-@callback(
+@app.callback(
     *(Output(metric_id, "children") for metric_id, _ in METRICS),
     *(Output(graph_id, "figure") for graph_id, _ in CHARTS),
     Output("category-summary", "data"), Output("selection-status", "children"),

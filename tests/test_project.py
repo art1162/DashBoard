@@ -1,0 +1,183 @@
+import base64
+import json
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+from urllib.parse import urlsplit
+
+from app import app, update_dashboard
+from bot import SchoolBot, Telegram, summary
+from data import MAX_FILE_BYTES, aggregate, parse_csv, select_records
+from snapshots import EXAMPLE_CSV, SNAPSHOT_TTL, SnapshotStore
+
+
+CSV = (
+    b"date;position_id;category;channel;event;amount;quantity\n"
+    b"2026-09-01;A1;Bags;sbp;donation;1200;0\n"
+    b"2026-11-02;A1;Bags;sbp;purchase;900.25;0\n"
+    b"2026-11-04;A1;Bags;sbp;delivered;0;2\n"
+    b"2026-11-04;A1;Bags;sbp;reported;0;0\n"
+)
+
+
+class TelegramStub:
+    def __init__(self):
+        self.messages = []
+        self.downloads = []
+        self.content = CSV
+
+    def call(self, method, **params):
+        if method != "sendMessage":
+            raise AssertionError(method)
+        self.messages.append(params)
+
+    def download(self, file_id):
+        self.downloads.append(file_id)
+        return self.content
+
+
+class ProjectTest(unittest.TestCase):
+    def setUp(self):
+        temp = self.enterContext(tempfile.TemporaryDirectory())
+        database = Path(temp) / "snapshots.sqlite3"
+        self.enterContext(patch.dict("os.environ", {"SNAPSHOT_DB": str(database)}))
+        self.store = SnapshotStore(database)
+        self.store.initialize()
+        self.telegram = TelegramStub()
+        self.bot = SchoolBot(self.telegram, self.store, {101, 202}, "https://school.example/")
+        self.client = app.server.test_client()
+
+    def send(self, text=None, *, document=None, chat_id=101, chat_type="private"):
+        message = {"chat": {"id": chat_id, "type": chat_type}}
+        if document is not None:
+            message["document"] = document
+        if text is not None:
+            message["text"] = text
+        self.bot.handle({"message": message})
+
+    def dashboard_load(self, *, url_hash=None, contents=None, filename=None, changed="dashboard-url.hash"):
+        callback_id = next(key for key in app.callback_map if key.startswith("..dataset.data"))
+        return self.client.post("/_dash-update-component", json={
+            "output": callback_id,
+            "outputs": [
+                {"id": "dataset", "property": "data"},
+                {"id": "upload-status", "property": "children"},
+                {"id": "upload-status", "property": "className"},
+                {"id": "categories", "property": "options"},
+                {"id": "categories", "property": "value"},
+                {"id": "channels", "property": "options"},
+                {"id": "channels", "property": "value"},
+                {"id": "period", "property": "value"},
+            ],
+            "inputs": [{"id": "csv-upload", "property": "contents", "value": contents},
+                       {"id": "dashboard-url", "property": "hash", "value": url_hash}],
+            "state": [{"id": "csv-upload", "property": "filename", "value": filename}],
+            "changedPropIds": [changed],
+        })
+
+    def test_demo_matches_existing_dashboard_metrics(self):
+        self.send("/demo")
+        snapshot = self.store.for_chat(101)
+        self.assertEqual(len(snapshot.records), 537)
+        self.assertEqual(len({record["position_id"] for record in snapshot.records}), 165)
+        dashboard = update_dashboard(snapshot.records, "all", [], [])
+        for value in dashboard[:4]:
+            self.assertIn(value, self.telegram.messages[-1]["text"])
+
+    def test_csv_to_telegram_to_dash_callback(self):
+        self.send(document={"file_name": "journal.CSV", "file_id": "file", "file_size": len(CSV)})
+        self.assertEqual(self.telegram.downloads, ["file"])
+        self.assertIn("900,25 ₽", self.telegram.messages[-1]["text"])
+        self.send("/dashboard")
+        button = self.telegram.messages[-1]["reply_markup"]["inline_keyboard"][0][0]
+        response = self.dashboard_load(url_hash="#" + urlsplit(button["url"]).fragment)
+        self.assertEqual(response.status_code, 200)
+        result = response.get_json()["response"]
+        self.assertEqual(result["dataset"]["data"], parse_csv(CSV))
+        self.assertEqual(result["upload-status"]["className"], "upload-success")
+
+    def test_filters_use_last_date_in_file(self):
+        self.store.save(101, "Тест", parse_csv(CSV))
+        self.send("/summary 30")
+        text = self.telegram.messages[-1]["text"]
+        self.assertIn("3 из 4", text)
+        self.assertIn("Взносы по СБП: 0 ₽", text)
+        self.assertIn("Выдано вещей: 2 шт.", text)
+        self.send("/summary 7")
+        self.assertIn("365", self.telegram.messages[-1]["text"])
+
+    def test_bad_csv_keeps_previous_snapshot(self):
+        old = self.store.save(101, "Тест", parse_csv(CSV))
+        self.telegram.content = CSV.replace(b"purchase;900.25", b"purchase;-900.25")
+        self.send(document={"file_name": "bad.csv", "file_id": "file"})
+        self.assertIn("Строка 3", self.telegram.messages[-1]["text"])
+        self.assertEqual(self.store.for_chat(101), old)
+
+    def test_invalid_type_and_oversize_are_not_downloaded(self):
+        for filename, size in [("report.xlsx", 40), ("large.csv", MAX_FILE_BYTES + 1)]:
+            self.send(document={"file_name": filename, "file_id": "file", "file_size": size})
+        self.assertEqual(self.telegram.downloads, [])
+        self.assertIn(".csv", self.telegram.messages[-2]["text"])
+        self.assertIn("2 МБ", self.telegram.messages[-1]["text"])
+        with self.assertRaisesRegex(ValueError, "2 МБ"):
+            parse_csv(b" " * (MAX_FILE_BYTES + 1))
+
+    def test_access_control_and_chat_isolation(self):
+        self.send("/start", chat_id=303)
+        self.assertIn("303", self.telegram.messages[-1]["text"])
+        self.send("/demo", chat_id=303)
+        self.send("/demo", chat_type="group")
+        self.assertEqual(len(self.telegram.messages), 1)
+        self.store.save(101, "Тест", parse_csv(CSV))
+        self.send("/summary", chat_id=202)
+        self.assertIn("Активного набора нет", self.telegram.messages[-1]["text"])
+
+    def test_replacement_expiry_and_clear_invalidate_links(self):
+        with patch("snapshots.time.time", return_value=100):
+            old = self.store.save(101, "Старый", parse_csv(CSV))
+            new = self.store.save(101, "Новый", parse_csv(CSV))
+            self.assertIsNone(self.store.for_link(old.key))
+        with patch("snapshots.time.time", return_value=100 + SNAPSHOT_TTL):
+            self.assertIsNone(self.store.for_link(new.key))
+            self.assertIsNone(self.store.for_chat(101))
+            stale = self.dashboard_load(url_hash=f"#view={new.key}").get_json()["response"]
+            self.assertIsNone(stale["dataset"]["data"])
+            self.assertIn("истекла", stale["upload-status"]["children"])
+        saved = self.store.save(101, "Тест", parse_csv(CSV))
+        self.send("/clear")
+        self.assertIsNone(self.store.for_link(saved.key))
+
+    def test_local_dashboard_uses_copyable_address(self):
+        self.bot = SchoolBot(self.telegram, self.store, {101}, "http://127.0.0.1:8050/")
+        self.send("/demo")
+        self.assertIn("http://127.0.0.1:8050/#view=", self.telegram.messages[-1]["text"])
+        self.assertNotIn("reply_markup", self.telegram.messages[-1])
+
+    def test_manual_dash_upload_and_example_download(self):
+        self.assertEqual(self.client.get("/").status_code, 200)
+        with self.client.get("/example.csv") as example:
+            self.assertEqual(example.data, EXAMPLE_CSV.read_bytes())
+        encoded = base64.b64encode(CSV).decode("ascii")
+        response = self.dashboard_load(contents=f"data:text/csv;base64,{encoded}", filename="journal.csv",
+                                       changed="csv-upload.contents")
+        self.assertEqual(response.get_json()["response"]["dataset"]["data"], parse_csv(CSV))
+        bad = self.dashboard_load(contents="data:text/csv;base64,???", filename="bad.csv",
+                                  changed="csv-upload.contents")
+        self.assertNotIn("dataset", bad.get_json()["response"])
+
+    def test_telegram_api_posts_json_and_bounds_file_reads(self):
+        client = Telegram("123:TEST")
+        with patch("bot.urlopen") as open_url:
+            connection = open_url.return_value.__enter__.return_value
+            connection.read.side_effect = [json.dumps({"ok": True, "result": {"file_path": "docs/file.csv"}}), CSV]
+            self.assertEqual(client.download("remote"), CSV)
+            call, download = open_url.call_args_list
+            self.assertTrue(call.args[0].full_url.endswith("/getFile"))
+            self.assertEqual(json.loads(call.args[0].data), {"file_id": "remote"})
+            self.assertTrue(download.args[0].endswith("/docs/file.csv"))
+            self.assertEqual(connection.read.call_args.args, (MAX_FILE_BYTES + 1,))
+
+
+if __name__ == "__main__":
+    unittest.main()

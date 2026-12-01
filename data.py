@@ -73,6 +73,10 @@ def parse_upload(contents, filename):
         raw = base64.b64decode(encoded, validate=True)
     except (binascii.Error, ValueError) as error:
         raise ValueError("Не удалось прочитать содержимое файла.") from error
+    return parse_csv(raw)
+
+
+def parse_csv(raw):
     if len(raw) > MAX_FILE_BYTES:
         raise ValueError("CSV должен занимать не больше 2 МБ.")
     try:
@@ -108,6 +112,16 @@ def parse_upload(contents, filename):
     if not records:
         raise ValueError("В файле есть заголовки, но нет операций.")
     return records
+
+
+def display_date(value):
+    return date.fromisoformat(value).strftime("%d.%m.%Y")
+
+
+def display_amount(cents):
+    rubles, kopecks = divmod(cents, 100)
+    integer = f"{rubles:,}".replace(",", " ")
+    return f"{integer},{kopecks:02d} ₽" if kopecks else f"{integer} ₽"
 
 
 def select_records(records, period, categories, channels):
