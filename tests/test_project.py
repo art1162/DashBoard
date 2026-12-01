@@ -8,7 +8,7 @@ from urllib.parse import urlsplit
 
 from app import app, update_dashboard
 from bot import SchoolBot, Telegram, summary
-from data import MAX_FILE_BYTES, aggregate, parse_csv, select_records
+from data import MAX_FILE_BYTES, parse_csv
 from snapshots import EXAMPLE_CSV, SNAPSHOT_TTL, SnapshotStore
 
 
