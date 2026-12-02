@@ -1,4 +1,6 @@
 import json
+import logging
+from html import escape
 from pathlib import Path
 
 from data import CHANNELS, aggregate, display_amount, display_date, select_records
@@ -6,6 +8,7 @@ from workflow import EVENT_NAMES, POSITION_ID, STEPS
 
 
 HTML = Path(__file__).with_name("widgets") / "panel.html"
+COVER = HTML.with_name("cover.png")
 PREFIX = "aid1:"
 PERIODS = {"all": "all", "30": 30, "90": 90, "365": 365}
 METRICS = ("Взносы по СБП", "Закупки фонда", "Выдано вещей", "Отправлено отчётов")
@@ -105,7 +108,8 @@ class BotPanel:
         rows = [TABS]
         if view == "summary":
             if state["source"]:
-                text = f"{state['source']} · операций: {state['count']}\n\n" + "\n".join(
+                label = "Весь период" if state["period"] == "all" else f"Последние {state['period']} дней"
+                text = f"Сводка · {label}\n{state['source']} · операций: {state['count']}\n\n" + "\n".join(
                     f"{label}: {value}" for label, value in zip(METRICS, state["values"]))
                 rows.extend((FILTERS, [("Ссылка на дашборд", "dash")]))
             else:
@@ -129,10 +133,27 @@ class BotPanel:
             text = state["text"]
         return text, keyboard(rows)
 
+    @staticmethod
+    def formatted(text):
+        title, _, body = text.partition("\n")
+        return f"<b>{escape(title)}</b>\n{escape(body)}" if body else escape(title)
+
     def send_widget(self, chat_id):
+        state = self.summary(chat_id, "all")
+        text, _ = self.plain(state)
         self.telegram.call("sendWidget", chat_id=chat_id, html=HTML.read_text(encoding="utf-8"), width=360,
-                           chat_data=encode(self.summary(chat_id, "all")), allow_queries=True, protect_content=True,
-                           caption="Рабочая панель · обычные кнопки — /menu")
+                           chat_data=encode(state), allow_queries=True, protect_content=True,
+                           caption=text + "\n\nПанель с кнопками — /panel")
+        logging.info("Telegram принял HTML-виджет.")
+
+    def send_card(self, chat_id):
+        text, markup = self.plain(self.summary(chat_id, "all"))
+        if not COVER.is_file():
+            self.send_menu(chat_id)
+            return
+        self.telegram.call("sendPhoto", chat_id=chat_id, photo_file=COVER, caption=self.formatted(text),
+                           parse_mode="HTML", reply_markup=markup, protect_content=True)
+        logging.info("Telegram принял карточку панели с кнопками.")
 
     def send_menu(self, chat_id):
         text, markup = self.plain(self.summary(chat_id, "all"))
@@ -170,7 +191,11 @@ class BotPanel:
             self.telegram.call("answerCallbackQuery", callback_query_id=query["id"], **params)
             if state:
                 text, markup = self.plain(state)
-                if (text, markup) != (message.get("text"), message.get("reply_markup")):
+                if message.get("photo"):
+                    if (text, markup) != (message.get("caption"), message.get("reply_markup")):
+                        self.telegram.call("editMessageCaption", chat_id=chat_id, message_id=message["message_id"],
+                                           caption=self.formatted(text), parse_mode="HTML", reply_markup=markup)
+                elif (text, markup) != (message.get("text"), message.get("reply_markup")):
                     self.telegram.call("editMessageText", chat_id=chat_id, message_id=message["message_id"],
                                        text=text, reply_markup=markup)
         if snapshot:

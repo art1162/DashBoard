@@ -237,7 +237,7 @@ class ProjectTest(unittest.TestCase):
     def test_native_panel_sends_protected_widget_within_size_limits(self):
         self.store.save(101, "Тест", parse_csv(CSV))
         with patch.object(self.telegram, "call") as call:
-            self.send("/start")
+            self.send("/widget")
         self.assertEqual(call.call_args.args, ("sendWidget",))
         payload = call.call_args.kwargs
         self.assertTrue(payload["allow_queries"])
@@ -269,9 +269,9 @@ class ProjectTest(unittest.TestCase):
 
     def test_panel_fallback_has_working_inline_buttons(self):
         self.store.save(101, "Тест", parse_csv(CSV))
-        with patch.object(self.telegram, "call", side_effect=[TelegramError(404), None]) as call:
-            self.send("/panel")
-        self.assertEqual([entry.args[0] for entry in call.call_args_list], ["sendWidget", "sendMessage"])
+        with patch.object(self.telegram, "call", side_effect=[TelegramError(404), TelegramError(400), None]) as call:
+            self.send("/widget")
+        self.assertEqual([entry.args[0] for entry in call.call_args_list], ["sendWidget", "sendPhoto", "sendMessage"])
         message = call.call_args.kwargs
         action = message["reply_markup"]["inline_keyboard"][1][1]["callback_data"]
         query = {"id": "q2", "from": {"id": 101}, "data": action,
@@ -281,6 +281,41 @@ class ProjectTest(unittest.TestCase):
             self.bot.handle({"callback_query": query})
         self.assertEqual([entry.args[0] for entry in call.call_args_list], ["answerCallbackQuery", "editMessageText"])
         self.assertIn("операций: 3", call.call_args.kwargs["text"])
+
+    def test_panel_uses_ordinary_photo_and_changes_caption_in_place(self):
+        self.store.save(101, "Тест <данные>", parse_csv(CSV))
+        with patch.object(self.telegram, "call") as call:
+            self.send("/panel")
+        self.assertEqual(call.call_args.args[0], "sendPhoto")
+        message = call.call_args.kwargs
+        self.assertTrue(message["photo_file"].read_bytes().startswith(b"\x89PNG\r\n\x1a\n"))
+        self.assertIn("&lt;данные&gt;", message["caption"])
+        action = message["reply_markup"]["inline_keyboard"][1][1]["callback_data"]
+        query = {"id": "q4", "from": {"id": 101}, "data": action,
+                 "message": {"message_id": 9, "chat": {"id": 101, "type": "private"},
+                             "photo": [{"file_id": "cover"}], "caption": "Весь период",
+                             "reply_markup": message["reply_markup"]}}
+        with patch.object(self.telegram, "call") as call:
+            self.bot.handle({"callback_query": query})
+        self.assertEqual([entry.args[0] for entry in call.call_args_list],
+                         ["answerCallbackQuery", "editMessageCaption"])
+        self.assertIn("операций: 3", call.call_args.kwargs["caption"])
+        self.assertEqual(call.call_args.kwargs["message_id"], 9)
+
+    def test_photo_upload_uses_multipart_with_telegram_keyboard(self):
+        client = Telegram("123:TEST")
+        photo = Path(__file__).resolve().parents[1] / "widgets" / "cover.png"
+        with patch("bot.urlopen") as open_url:
+            response = open_url.return_value.__enter__.return_value
+            response.read.return_value = b'{"ok":true,"result":{"message_id":9}}'
+            client.call("sendPhoto", photo_file=photo, chat_id=101, protect_content=True,
+                        reply_markup={"inline_keyboard": [[{"text": "Сводка", "callback_data": "aid1:s:all"}]]})
+        request = open_url.call_args.args[0]
+        content_type = request.get_header("Content-type")
+        self.assertIn("multipart/form-data; boundary=", content_type)
+        self.assertIn(b'name="photo"; filename="panel.png"', request.data)
+        self.assertIn(photo.read_bytes(), request.data)
+        self.assertIn(b'"callback_data": "aid1:s:all"', request.data)
 
     def test_panel_dashboard_sends_link_to_same_chat(self):
         self.send("/need N-01 marketplace 2 Пеналы")

@@ -5,6 +5,7 @@ import re
 import sqlite3
 import time
 from datetime import date
+from uuid import uuid4
 from urllib.error import HTTPError, URLError
 from urllib.parse import quote, urlsplit
 from urllib.request import Request, urlopen
@@ -17,7 +18,7 @@ from workflow import EVENT_NAMES, STEPS, AidJournal
 
 HELP = (
     "Вместе в школу\n\n"
-    "/panel — интерактивная панель. /menu — обычные кнопки.\n\n"
+    "/panel — панель с кнопками. /widget — HTML-виджет. /menu — текстовое меню.\n\n"
     "/need N-01 personal 3 Рюкзаки — зарегистрировать потребность.\n"
     "/position N-01 — проверить статус и формат следующей команды.\n"
     "/event N-01 accepted 3 — отметить выполненный этап.\n"
@@ -35,10 +36,12 @@ JOURNAL_COMMANDS = {"/need", "/event", "/position", "/positions", "/cancel", "/p
 
 
 class TelegramError(Exception):
-    def __init__(self, code=None, retry_after=0):
+    def __init__(self, code=None, retry_after=0, description=""):
         super().__init__(f"Ошибка Telegram API ({code or 'соединение'}).")
         self.code = code
         self.retry_after = retry_after
+        reason = re.search(r"\b(?:INPUT_MEDIA_WIDGET|WIDGET)_[A-Z0-9_]+\b", description or "")
+        self.widget_reason = reason.group(0) if reason else None
 
 
 class Telegram:
@@ -46,9 +49,15 @@ class Telegram:
         self.api_url = f"https://api.telegram.org/bot{token}/"
         self.file_url = f"https://api.telegram.org/file/bot{token}/"
 
-    def call(self, method, **params):
-        request = Request(self.api_url + method, data=json.dumps(params).encode("utf-8"),
-                          headers={"Content-Type": "application/json"})
+    def call(self, method, *, photo_file=None, **params):
+        if photo_file is None:
+            data = json.dumps(params).encode("utf-8")
+            content_type = "application/json"
+        else:
+            boundary = uuid4().hex
+            data = self.photo_form(boundary, params, photo_file)
+            content_type = f"multipart/form-data; boundary={boundary}"
+        request = Request(self.api_url + method, data=data, headers={"Content-Type": content_type})
         try:
             with urlopen(request, timeout=40) as response:
                 result = json.load(response)
@@ -58,12 +67,25 @@ class Telegram:
                     result = json.load(error)
                 except (ValueError, OSError):
                     raise TelegramError(error.code) from None
-            raise TelegramError(error.code, result.get("parameters", {}).get("retry_after", 0)) from None
+            raise TelegramError(error.code, result.get("parameters", {}).get("retry_after", 0),
+                                result.get("description", "")) from None
         except (URLError, OSError, ValueError):
             raise TelegramError() from None
         if not result.get("ok"):
-            raise TelegramError(result.get("error_code"), result.get("parameters", {}).get("retry_after", 0))
+            raise TelegramError(result.get("error_code"), result.get("parameters", {}).get("retry_after", 0),
+                                result.get("description", ""))
         return result["result"]
+
+    @staticmethod
+    def photo_form(boundary, params, photo_file):
+        parts = []
+        for field, value in params.items():
+            text = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
+            parts.append(f'--{boundary}\r\nContent-Disposition: form-data; name="{field}"\r\n\r\n{text}\r\n'.encode())
+        parts.extend((f'--{boundary}\r\nContent-Disposition: form-data; name="photo"; filename="panel.png"\r\n'
+                      'Content-Type: image/png\r\n\r\n'.encode(), photo_file.read_bytes(),
+                      f'\r\n--{boundary}--\r\n'.encode()))
+        return b"".join(parts)
 
     def download(self, file_id):
         file = self.call("getFile", file_id=file_id)
@@ -117,6 +139,24 @@ class SchoolBot:
         records = parse_csv(raw)
         snapshot = self.store.save(chat_id, label, records)
         self.send(chat_id, f"Набор загружен.\n\n{summary(records, 'all')}", snapshot.key)
+
+    def open_panel(self, chat_id, native):
+        if native:
+            try:
+                self.panel.send_widget(chat_id)
+                return
+            except TelegramError as error:
+                if error.code not in {400, 404, 501}:
+                    raise
+                logging.warning("Telegram отклонил HTML-виджет (HTTP %s, %s).",
+                                error.code, error.widget_reason or "код виджета отсутствует")
+        try:
+            self.panel.send_card(chat_id)
+        except TelegramError as error:
+            if error.code not in {400, 404, 413}:
+                raise
+            logging.warning("Telegram отклонил карточку панели (HTTP %s).", error.code)
+            self.panel.send_menu(chat_id)
 
     def show_position(self, chat_id, position_id):
         code, (category, channel, planned, registered, cancelled), events = self.journal.status(chat_id, position_id)
@@ -215,13 +255,8 @@ class SchoolBot:
             return
         if "document" in message:
             self.receive_document(chat_id, message["document"])
-        elif command in {"/start", "/panel"}:
-            try:
-                self.panel.send_widget(chat_id)
-            except TelegramError as error:
-                if error.code not in {400, 404, 501}:
-                    raise
-                self.panel.send_menu(chat_id)
+        elif command in {"/start", "/panel", "/widget"}:
+            self.open_panel(chat_id, native=command == "/widget")
         elif command == "/menu":
             self.panel.send_menu(chat_id)
         elif command in JOURNAL_COMMANDS:
