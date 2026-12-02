@@ -1,18 +1,29 @@
+import os
 from pathlib import Path
 from sqlite3 import Error as SQLiteError
 
 from dash import Dash, Input, Output, State, ctx, dash_table, dcc, html, no_update
 from dash.exceptions import PreventUpdate
 from dash.dash_table.Format import Format, Scheme
-from flask import send_from_directory
+from flask import abort, request, send_from_directory
 
 from charts import cash_chart, correlation_chart, donation_chart, empty_figure, expense_chart
 from data import CHANNELS, aggregate, display_amount, display_date, parse_upload, select_records
+from miniapp import MINI_APP_PATH, WEBAPP_SCRIPT, load_mini_dashboard
 from snapshots import SnapshotStore
 
 
-app = Dash(__name__, title="Вместе в школу | Дашборд помощи",
-           meta_tags=[{"name": "referrer", "content": "no-referrer"}])
+class Dashboard(Dash):
+    def interpolate_index(self, **parts):
+        page = super().interpolate_index(**parts)
+        if request.path.rstrip("/") == MINI_APP_PATH:
+            page = page.replace("<html>", '<html lang="ru" class="telegram-mini">', 1)
+            page = page.replace("<head>", f'<head><script src="{WEBAPP_SCRIPT}"></script>', 1)
+        return page
+
+
+app = Dashboard(__name__, title="Вместе в школу | Дашборд помощи",
+                meta_tags=[{"name": "referrer", "content": "no-referrer"}])
 app.server.config["MAX_CONTENT_LENGTH"] = 8 * 1024 * 1024
 DATA_DIR = Path(__file__).resolve().parent / "data"
 
@@ -78,6 +89,7 @@ app.layout = html.Main([
                            id="csv-upload", accept=".csv"),
                 html.A("Скачать пример CSV", href="/example.csv", className="sample-link"),
             ], className="file-buttons"),
+            html.Button("Обновить из бота", id="telegram-refresh", type="button", className="upload-button"),
             html.Div("Ожидается CSV-файл.", id="upload-status", role="status"),
         ], className="file-actions"),
         html.Div([
@@ -108,12 +120,30 @@ app.layout = html.Main([
     html.Div([chart_panel(graph_id, title) for graph_id, title in CHARTS], className="charts"),
     summary_panel(),
     dcc.Store(id="dataset"),
+    dcc.Store(id="telegram-context"),
 ], className="dashboard")
 
 
 @app.server.get("/example.csv")
 def download_example():
+    if os.environ.get("TELEGRAM_MINI_APP_ONLY") == "1":
+        abort(404)
     return send_from_directory(DATA_DIR, "example.csv", as_attachment=True)
+
+
+app.clientside_callback(
+    """function(path, clicks) {
+        if (!path || path.replace(/\\/$/, '') !== '/telegram') return null;
+        const telegram = window.Telegram?.WebApp;
+        if (telegram) {
+            telegram.ready();
+            if (!clicks) telegram.expand();
+        }
+        return {init: telegram?.initData || '', refresh: clicks || 0};
+    }""",
+    Output("telegram-context", "data"), Input("dashboard-url", "pathname"),
+    Input("telegram-refresh", "n_clicks"),
+)
 
 
 @app.callback(
@@ -121,11 +151,24 @@ def download_example():
     Output("upload-status", "className"), Output("categories", "options"),
     Output("categories", "value"), Output("channels", "options"),
     Output("channels", "value"), Output("period", "value"),
-    Input("csv-upload", "contents"), Input("dashboard-url", "hash"),
+    Input("csv-upload", "contents"), Input("dashboard-url", "hash"), Input("telegram-context", "data"),
     State("csv-upload", "filename"),
 )
-def load_data(contents, url_hash, filename):
-    if ctx.triggered_id == "csv-upload" and contents is not None:
+def load_data(contents, url_hash, telegram, filename):
+    if isinstance(telegram, dict):
+        try:
+            records, filename = load_mini_dashboard(telegram.get("init"), SnapshotStore.from_env())
+        except ValueError as error:
+            return None, str(error), "upload-error", [], [], [], [], "all"
+        except (OSError, SQLiteError):
+            app.server.logger.exception("Не удалось прочитать данные мини-приложения")
+            return None, "Хранилище дашборда недоступно.", "upload-error", [], [], [], [], "all"
+        if not records:
+            return (None, "В журнале пока нет операций. Отправьте /demo или /publish боту и обновите данные.",
+                    "", [], [], [], [], "all")
+    elif os.environ.get("TELEGRAM_MINI_APP_ONLY") == "1":
+        raise PreventUpdate
+    elif ctx.triggered_id == "csv-upload" and contents is not None:
         try:
             records = parse_upload(contents, filename)
         except ValueError as error:
@@ -181,4 +224,9 @@ def update_dashboard(dataset, period, categories, channels):
 
 
 if __name__ == "__main__":
-    app.run(host="127.0.0.1", port=8050, debug=False)
+    if os.environ.get("TELEGRAM_MINI_APP_ONLY") == "1":
+        from waitress import serve
+
+        serve(app.server, host="127.0.0.1", port=8051, max_request_body_size=8 * 1024 * 1024)
+    else:
+        app.run(host="127.0.0.1", port=8050, debug=False)

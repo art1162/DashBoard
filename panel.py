@@ -4,6 +4,7 @@ from html import escape
 from pathlib import Path
 
 from data import CHANNELS, aggregate, display_amount, display_date, select_records
+from miniapp import app_button
 from workflow import EVENT_NAMES, POSITION_ID, STEPS
 
 
@@ -44,12 +45,13 @@ def position_state(length, channel, cancelled):
 
 
 class BotPanel:
-    def __init__(self, telegram, store, journal, allowed, send_link):
+    def __init__(self, telegram, store, journal, allowed, send_link, mini_url=None):
         self.telegram = telegram
         self.store = store
         self.journal = journal
         self.allowed = allowed
         self.send_link = send_link
+        self.mini_url = mini_url
 
     def source(self, chat_id):
         snapshot = self.store.for_chat(chat_id)
@@ -131,7 +133,10 @@ class BotPanel:
             text += f"\n\n{state['progress']}"
         else:
             text = state["text"]
-        return text, keyboard(rows)
+        markup = keyboard(rows)
+        if self.mini_url:
+            markup["inline_keyboard"].append([app_button(self.mini_url)])
+        return text, markup
 
     @staticmethod
     def formatted(text):

@@ -11,6 +11,7 @@ from urllib.parse import quote, urlsplit
 from urllib.request import Request, urlopen
 
 from data import CHANNELS, MAX_FILE_BYTES, aggregate, display_amount, display_date, parse_csv, select_records
+from miniapp import app_button, mini_app_url
 from panel import PERIODS, BotPanel
 from snapshots import EXAMPLE_CSV, SnapshotStore
 from workflow import EVENT_NAMES, STEPS, AidJournal
@@ -19,6 +20,7 @@ from workflow import EVENT_NAMES, STEPS, AidJournal
 HELP = (
     "Вместе в школу\n\n"
     "/panel — панель с кнопками. /widget — HTML-виджет. /menu — текстовое меню.\n\n"
+    "/app — открыть дашборд как приложение в Telegram.\n"
     "/need N-01 personal 3 Рюкзаки — зарегистрировать потребность.\n"
     "/position N-01 — проверить статус и формат следующей команды.\n"
     "/event N-01 accepted 3 — отметить выполненный этап.\n"
@@ -116,24 +118,43 @@ def summary(records, period):
 
 
 class SchoolBot:
-    def __init__(self, telegram, store, allowed_chat_ids, dashboard_url):
+    def __init__(self, telegram, store, allowed_chat_ids, dashboard_url, mini_url=None):
         self.telegram = telegram
         self.store = store
         self.journal = AidJournal(store)
         self.allowed_chat_ids = allowed_chat_ids
         self.dashboard_url = dashboard_url
+        self.mini_url = mini_url
         self.local_url = urlsplit(dashboard_url).hostname in {"localhost", "127.0.0.1", "::1"}
-        self.panel = BotPanel(telegram, store, self.journal, allowed_chat_ids, self.send)
+        self.panel = BotPanel(telegram, store, self.journal, allowed_chat_ids, self.send, mini_url)
 
     def send(self, chat_id, text, key=None):
         params = {"chat_id": chat_id, "text": text, "link_preview_options": {"is_disabled": True}}
+        buttons = []
+        if self.mini_url:
+            buttons.append([app_button(self.mini_url)])
         if key:
             url = f"{self.dashboard_url}#view={key}"
             if self.local_url:
-                params["text"] += f"\n\nСкопируйте адрес в браузер на компьютере с дашбордом:\n{url}"
+                if not self.mini_url:
+                    params["text"] += f"\n\nСкопируйте адрес в браузер на компьютере с дашбордом:\n{url}"
             else:
-                params["reply_markup"] = {"inline_keyboard": [[{"text": "Открыть дашборд", "url": url}]]}
+                buttons.append([{"text": "В браузере" if self.mini_url else "Открыть дашборд", "url": url}])
+        if buttons and key:
+            params["reply_markup"] = {"inline_keyboard": buttons}
         self.telegram.call("sendMessage", **params)
+
+    def send_app(self, chat_id):
+        if not self.mini_url:
+            self.send(chat_id, "Mini App ещё не подключён. Команда /dashboard открывает обычный дашборд.")
+            return
+        self.telegram.call("sendMessage", chat_id=chat_id, text="Вместе в школу\nСводка и графики по вашему журналу.",
+                           protect_content=True, reply_markup={"inline_keyboard": [[app_button(self.mini_url)]]})
+
+    def set_app_menu(self, chat_id):
+        if self.mini_url:
+            self.telegram.call("setChatMenuButton", chat_id=chat_id,
+                               menu_button={"type": "web_app", "text": "Дашборд", "web_app": {"url": self.mini_url}})
 
     def import_csv(self, chat_id, raw, label):
         records = parse_csv(raw)
@@ -257,6 +278,8 @@ class SchoolBot:
             self.receive_document(chat_id, message["document"])
         elif command in {"/start", "/panel", "/widget"}:
             self.open_panel(chat_id, native=command == "/widget")
+        elif command == "/app":
+            self.send_app(chat_id)
         elif command == "/menu":
             self.panel.send_menu(chat_id)
         elif command in JOURNAL_COMMANDS:
@@ -331,12 +354,16 @@ def main():
         valid = False
     if not valid:
         raise SystemExit("Укажите HTTPS-адрес дашборда или локальный HTTP-адрес в DASHBOARD_URL.")
+    try:
+        mini_url = mini_app_url(os.environ.get("TELEGRAM_MINI_APP_URL", ""))
+    except ValueError as error:
+        raise SystemExit(str(error)) from None
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
     store = SnapshotStore.from_env()
     store.initialize()
     if not allowed:
         logging.info("Режим настройки. Отправьте /start боту и добавьте ID в BOT_ALLOWED_CHAT_IDS.")
-    SchoolBot(Telegram(token), store, allowed, dashboard_url).poll()
+    SchoolBot(Telegram(token), store, allowed, dashboard_url, mini_url).poll()
 
 
 if __name__ == "__main__":

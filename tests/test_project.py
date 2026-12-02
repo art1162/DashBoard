@@ -1,15 +1,18 @@
 import base64
+import hmac
 import json
 import tempfile
 import unittest
+import time
 import zlib
 from pathlib import Path
 from unittest.mock import patch
-from urllib.parse import urlsplit
+from urllib.parse import urlencode, urlsplit
 
 from app import app, update_dashboard
 from bot import SchoolBot, Telegram, TelegramError, summary
 from data import MAX_FILE_BYTES, parse_csv
+from miniapp import mini_app_url, signing_key
 from snapshots import EXAMPLE_CSV, SNAPSHOT_TTL, SnapshotStore
 
 
@@ -57,7 +60,8 @@ class ProjectTest(unittest.TestCase):
             message["text"] = text
         self.bot.handle({"message": message})
 
-    def dashboard_load(self, *, url_hash=None, contents=None, filename=None, changed="dashboard-url.hash"):
+    def dashboard_load(self, *, url_hash=None, contents=None, filename=None, telegram=None,
+                       changed="dashboard-url.hash"):
         callback_id = next(key for key in app.callback_map if key.startswith("..dataset.data"))
         return self.client.post("/_dash-update-component", json={
             "output": callback_id,
@@ -72,7 +76,8 @@ class ProjectTest(unittest.TestCase):
                 {"id": "period", "property": "value"},
             ],
             "inputs": [{"id": "csv-upload", "property": "contents", "value": contents},
-                       {"id": "dashboard-url", "property": "hash", "value": url_hash}],
+                       {"id": "dashboard-url", "property": "hash", "value": url_hash},
+                       {"id": "telegram-context", "property": "data", "value": telegram}],
             "state": [{"id": "csv-upload", "property": "filename", "value": filename}],
             "changedPropIds": [changed],
         })
@@ -316,6 +321,55 @@ class ProjectTest(unittest.TestCase):
         self.assertIn(b'name="photo"; filename="panel.png"', request.data)
         self.assertIn(photo.read_bytes(), request.data)
         self.assertIn(b'"callback_data": "aid1:s:all"', request.data)
+
+    def mini_launch_data(self, user_id, issued=None):
+        fields = {"auth_date": str(issued if issued is not None else int(time.time())),
+                  "query_id": "mini-test", "signature": "test-signature", "user": json.dumps({"id": user_id})}
+        payload = "\n".join(f"{name}={value}" for name, value in sorted(fields.items()))
+        fields["hash"] = hmac.new(signing_key("123:TEST"), payload.encode(), "sha256").hexdigest()
+        return urlencode(fields)
+
+    def test_mini_app_requires_signed_authorized_chat_and_rejects_browser_snapshot_keys(self):
+        snapshot = self.store.save(101, "Тест Mini App", parse_csv(CSV))
+        self.store.save(202, "Другой журнал", parse_csv(CSV))
+        environment = {"TELEGRAM_WEBAPP_HMAC_KEY": signing_key("123:TEST").hex(),
+                       "BOT_ALLOWED_CHAT_IDS": "101", "TELEGRAM_MINI_APP_ONLY": "1"}
+        with patch.dict("os.environ", environment):
+            valid = self.mini_launch_data(101)
+            for attempt, reason in [("", "кнопкой"), (valid.replace("mini-test", "changed"), "не подтвердил"),
+                                    (self.mini_launch_data(202), "координаторам"),
+                                    (self.mini_launch_data(101, 1000), "истёк")]:
+                result = self.dashboard_load(telegram={"init": attempt}, changed="telegram-context.data")
+                payload = result.get_json()["response"]
+                self.assertIsNone(payload["dataset"]["data"])
+                self.assertIn(reason, payload["upload-status"]["children"])
+            result = self.dashboard_load(telegram={"init": valid}, changed="telegram-context.data")
+            self.assertEqual(result.get_json()["response"]["dataset"]["data"], snapshot.records)
+            self.assertEqual(self.dashboard_load(url_hash="#view=" + snapshot.key).status_code, 204)
+            self.assertEqual(self.client.get("/example.csv").status_code, 404)
+
+    def test_mini_app_loads_working_journal_if_no_snapshot(self):
+        self.send("/need N-01 personal 2 Рюкзаки")
+        self.send("/event N-01 accepted 2")
+        with patch.dict("os.environ", {"TELEGRAM_WEBAPP_HMAC_KEY": signing_key("123:TEST").hex(),
+                                      "BOT_ALLOWED_CHAT_IDS": "101"}):
+            response = self.dashboard_load(telegram={"init": self.mini_launch_data(101)},
+                                           changed="telegram-context.data")
+        self.assertEqual(response.get_json()["response"]["dataset"]["data"], self.bot.journal.records(101))
+
+    def test_mini_app_uses_telegram_button_and_serves_sdk_only_on_its_page(self):
+        url = mini_app_url("https://school.example/telegram/")
+        self.bot = SchoolBot(self.telegram, self.store, {101}, "http://127.0.0.1:8050/", url)
+        self.send("/app")
+        button = self.telegram.messages[-1]["reply_markup"]["inline_keyboard"][0][0]
+        self.assertEqual(button["web_app"]["url"], url)
+        self.assertNotIn("#view=", str(button))
+        self.send("/demo")
+        self.assertEqual(self.telegram.messages[-1]["reply_markup"]["inline_keyboard"][0][0], button)
+        self.assertIn(b"telegram-web-app.js", self.client.get("/telegram").data)
+        self.assertNotIn(b"telegram-web-app.js", self.client.get("/").data)
+        with self.assertRaises(ValueError):
+            mini_app_url("http://127.0.0.1:8050/telegram")
 
     def test_panel_dashboard_sends_link_to_same_chat(self):
         self.send("/need N-01 marketplace 2 Пеналы")

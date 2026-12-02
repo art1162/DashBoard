@@ -171,6 +171,23 @@ button.upload-button:hover { background: #543198; }
 }
 
 #category-summary { overflow: auto; }
+#telegram-refresh { display: none; }
+
+.telegram-mini .dashboard {
+    gap: .85rem;
+    max-width: 760px;
+    padding: .8rem max(.8rem, var(--tg-content-safe-area-inset-right, 0px))
+             max(1.5rem, var(--tg-content-safe-area-inset-bottom, 0px))
+             max(.8rem, var(--tg-content-safe-area-inset-left, 0px));
+}
+.telegram-mini .page-header { padding: 1.15rem 1.1rem; }
+.telegram-mini .page-header h1 { font-size: clamp(1.75rem, 7vw, 2.65rem); }
+.telegram-mini .page-header p { font-size: .9rem; }
+.telegram-mini .metrics { grid-row: 2; }
+.telegram-mini .controls { grid-row: 3; }
+.telegram-mini .file-actions { display: grid; justify-items: start; }
+.telegram-mini .file-buttons { display: none; }
+.telegram-mini #telegram-refresh { display: inline-block; min-height: 44px; }
 
 @media (max-width: 780px) {
     .filters, .charts { grid-template-columns: 1fr; }
