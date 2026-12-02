@@ -33,6 +33,7 @@ class SnapshotStore:
     def connect(self):
         connection = sqlite3.connect(self.path, timeout=5)
         try:
+            connection.execute("PRAGMA foreign_keys = ON")
             with connection:
                 yield connection
         finally:
@@ -46,6 +47,24 @@ class SnapshotStore:
                     chat_id INTEGER PRIMARY KEY, key TEXT NOT NULL UNIQUE,
                     label TEXT NOT NULL, records TEXT NOT NULL, expires_at INTEGER NOT NULL
                 )
+            """)
+            db.executescript("""
+                CREATE TABLE IF NOT EXISTS aid_position (
+                    chat_id INTEGER NOT NULL, position_id TEXT NOT NULL, category TEXT NOT NULL,
+                    channel TEXT NOT NULL, planned INTEGER NOT NULL, registered TEXT NOT NULL,
+                    PRIMARY KEY (chat_id, position_id)
+                );
+                CREATE TABLE IF NOT EXISTS aid_event (
+                    chat_id INTEGER NOT NULL, position_id TEXT NOT NULL, event TEXT NOT NULL,
+                    date TEXT NOT NULL, cents INTEGER NOT NULL, quantity INTEGER NOT NULL,
+                    PRIMARY KEY (chat_id, position_id, event),
+                    FOREIGN KEY (chat_id, position_id) REFERENCES aid_position (chat_id, position_id)
+                );
+                CREATE TABLE IF NOT EXISTS aid_cancelled (
+                    chat_id INTEGER NOT NULL, position_id TEXT NOT NULL, date TEXT NOT NULL,
+                    PRIMARY KEY (chat_id, position_id),
+                    FOREIGN KEY (chat_id, position_id) REFERENCES aid_position (chat_id, position_id)
+                );
             """)
 
     def save(self, chat_id, label, records):

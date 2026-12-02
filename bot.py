@@ -4,24 +4,33 @@ import os
 import re
 import sqlite3
 import time
+from datetime import date
 from urllib.error import HTTPError, URLError
 from urllib.parse import quote, urlsplit
 from urllib.request import Request, urlopen
 
-from data import MAX_FILE_BYTES, aggregate, display_amount, display_date, parse_csv, select_records
+from data import CHANNELS, MAX_FILE_BYTES, aggregate, display_amount, display_date, parse_csv, select_records
 from snapshots import EXAMPLE_CSV, SnapshotStore
+from workflow import EVENT_NAMES, STEPS, AidJournal
 
 
 HELP = (
     "Вместе в школу\n\n"
-    "Пришлите обезличенный CSV как документ или используйте /demo.\n"
+    "/need N-01 personal 3 Рюкзаки — зарегистрировать потребность.\n"
+    "/position N-01 — проверить статус и формат следующей команды.\n"
+    "/event N-01 accepted 3 — отметить выполненный этап.\n"
+    "/cancel N-01 — закрыть позицию, по которой ещё нет операций.\n"
+    "/positions — последние 10 позиций.\n"
+    "/publish — сводка и дашборд рабочего журнала.\n\n"
+    "Для анализа другого набора пришлите обезличенный CSV или используйте /demo.\n"
     "/summary — итоги за весь период.\n"
     "/summary 30 — итоги за последние 30 дней в файле. Также доступны 90 и 365.\n"
     "/dashboard — открыть текущий набор на дашборде.\n"
-    "/clear — удалить набор и закрыть доступ по ссылке."
+    "/clear — удалить набор и закрыть доступ по ссылке. Рабочий журнал сохраняется."
 )
 NO_SNAPSHOT = "Активного набора нет. Отправьте CSV или выполните /demo."
 PERIODS = {"all": "all", "30": 30, "90": 90, "365": 365}
+JOURNAL_COMMANDS = {"/need", "/event", "/position", "/positions", "/cancel", "/publish"}
 
 
 class TelegramError(Exception):
@@ -87,6 +96,7 @@ class SchoolBot:
     def __init__(self, telegram, store, allowed_chat_ids, dashboard_url):
         self.telegram = telegram
         self.store = store
+        self.journal = AidJournal(store)
         self.allowed_chat_ids = allowed_chat_ids
         self.dashboard_url = dashboard_url
         self.local_url = urlsplit(dashboard_url).hostname in {"localhost", "127.0.0.1", "::1"}
@@ -105,6 +115,71 @@ class SchoolBot:
         records = parse_csv(raw)
         snapshot = self.store.save(chat_id, label, records)
         self.send(chat_id, f"Набор загружен.\n\n{summary(records, 'all')}", snapshot.key)
+
+    def show_position(self, chat_id, position_id):
+        code, (category, channel, planned, registered, cancelled), events = self.journal.status(chat_id, position_id)
+        lines = [f"{code} — {category}", f"Канал: {CHANNELS[channel]}", f"План: {planned} шт.",
+                 f"Дата регистрации: {display_date(registered)}", ""]
+        steps = STEPS[channel]
+        for event in steps:
+            if event in events:
+                day, cents, quantity = events[event]
+                detail = f" · {display_amount(cents)}" if cents else f" · {quantity} шт." if quantity else ""
+                lines.append(f"✓ {EVENT_NAMES[event]} · {display_date(day)}{detail}")
+        if cancelled:
+            lines.append(f"Закрыта без выполнения {display_date(cancelled)}.")
+        elif len(events) == len(steps):
+            lines.append("Позиция закрыта. /publish — обновить дашборд.")
+        else:
+            upcoming = steps[len(events)]
+            example = {"donation": " 1500", "purchase": " 1200", "accepted": f" {planned}",
+                       "delivered": f" {planned}", "reported": ""}[upcoming]
+            lines.extend((f"Следующий шаг — {EVENT_NAMES[upcoming]}.", f"/event {code} {upcoming}{example}"))
+        self.send(chat_id, "\n".join(lines))
+
+    def handle_journal(self, chat_id, command, argument):
+        if command == "/need":
+            parts = argument.split(maxsplit=3)
+            if len(parts) != 4:
+                raise ValueError("Формат: /need N-01 personal 3 Рюкзаки")
+            self.show_position(chat_id, self.journal.register(chat_id, *parts))
+        elif command == "/event":
+            parts = argument.split()
+            if len(parts) < 2 or parts[1] not in EVENT_NAMES:
+                raise ValueError("Формат: /event N-01 accepted 3 [ГГГГ-ММ-ДД]. Этапы смотрите в /position.")
+            position, event, *details = parts
+            needs_value = event != "reported"
+            if not int(needs_value) <= len(details) <= int(needs_value) + 1:
+                form = " СУММА_ИЛИ_КОЛИЧЕСТВО" if needs_value else ""
+                raise ValueError(f"Формат: /event {position} {event}{form} [ГГГГ-ММ-ДД]")
+            value = details[0] if needs_value else "0"
+            day = details[int(needs_value)] if len(details) > int(needs_value) else date.today().isoformat()
+            try:
+                if date.fromisoformat(day).isoformat() != day:
+                    raise ValueError
+            except ValueError:
+                raise ValueError("Введите дату в формате ГГГГ-ММ-ДД.") from None
+            self.show_position(chat_id, self.journal.record(chat_id, position, event, value, day))
+        elif command in {"/position", "/cancel"}:
+            if len(argument.split()) != 1:
+                raise ValueError(f"Формат: {command} N-01")
+            if command == "/cancel":
+                argument = self.journal.cancel(chat_id, argument)
+            self.show_position(chat_id, argument)
+        elif command == "/positions":
+            recent = self.journal.latest(chat_id)
+            lines = [f"{code} — {category} · " + ("закрыта без выполнения" if cancelled
+                     else f"{completed}/{len(STEPS[channel])} этапов")
+                     for code, category, channel, completed, cancelled in recent]
+            self.send(chat_id, "Последние позиции\n\n" + "\n".join(lines) if lines
+                      else "Журнал пуст. Начните с /need N-01 personal 3 Рюкзаки.")
+        else:
+            records = self.journal.records(chat_id)
+            if not records:
+                self.send(chat_id, "В рабочем журнале пока нет выполненных этапов. Используйте /event.")
+                return
+            snapshot = self.store.save(chat_id, "Рабочий журнал Telegram", records)
+            self.send(chat_id, f"Рабочий журнал открыт в дашборде.\n\n{summary(records, 'all')}", snapshot.key)
 
     def receive_document(self, chat_id, document):
         filename = document.get("file_name") or ""
@@ -125,7 +200,8 @@ class SchoolBot:
         if chat.get("type") != "private":
             return
         chat_id = chat["id"]
-        words = (message.get("text") or "").split()
+        text = (message.get("text") or "").strip()
+        words = text.split()
         command = words[0].split("@", 1)[0].lower() if words else ""
         if chat_id not in self.allowed_chat_ids:
             if command == "/start":
@@ -133,6 +209,12 @@ class SchoolBot:
             return
         if "document" in message:
             self.receive_document(chat_id, message["document"])
+        elif command in JOURNAL_COMMANDS:
+            head = text.split(maxsplit=1)
+            try:
+                self.handle_journal(chat_id, command, head[1] if len(head) > 1 else "")
+            except ValueError as error:
+                self.send(chat_id, str(error))
         elif command == "/demo":
             self.import_csv(chat_id, EXAMPLE_CSV.read_bytes(), "Учебный пример")
         elif command == "/clear":

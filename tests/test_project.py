@@ -178,6 +178,61 @@ class ProjectTest(unittest.TestCase):
             self.assertTrue(download.args[0].endswith("/docs/file.csv"))
             self.assertEqual(connection.read.call_args.args, (MAX_FILE_BYTES + 1,))
 
+    def test_working_journal_publishes_to_dash_without_csv_upload(self):
+        self.send("/need n-01 personal 3 Школьные рюкзаки")
+        self.assertIn("/event N-01 accepted 3", self.telegram.messages[-1]["text"])
+        for command in ("/event N-01 accepted 3", "/event N-01 delivered 3", "/event N-01 reported"):
+            self.send(command)
+        self.assertIn("Позиция закрыта", self.telegram.messages[-1]["text"])
+        self.send("/publish")
+        self.assertIn("Выдано вещей: 3 шт.", self.telegram.messages[-1]["text"])
+        button = self.telegram.messages[-1]["reply_markup"]["inline_keyboard"][0][0]
+        response = self.dashboard_load(url_hash="#" + urlsplit(button["url"]).fragment)
+        self.assertEqual(response.get_json()["response"]["dataset"]["data"], self.bot.journal.records(101))
+        self.send("/demo")
+        self.send("/clear")
+        self.send("/publish")
+        self.assertEqual(len(self.store.for_chat(101).records), 3)
+
+    def test_sbp_workflow_checks_order_values_and_repeated_events(self):
+        self.send("/need N-02 sbp 2 Одежда")
+        self.send("/event N-02 purchase 800")
+        self.assertIn("Сначала отметьте", self.telegram.messages[-1]["text"])
+        self.send("/event N-02 accepted 2")
+        self.assertIn("доступны шаги", self.telegram.messages[-1]["text"])
+        self.send("/event N-02 donation 1000,25 2099-01-01")
+        self.assertIn("сегодняшнего дня", self.telegram.messages[-1]["text"])
+        self.send("/event N-02 donation 1000,25")
+        self.send("/event N-02 donation 1000,25")
+        self.send("/event N-02 donation 1500")
+        self.assertIn("уже отмечен", self.telegram.messages[-1]["text"])
+        self.send("/event N-02 purchase 800")
+        self.send("/event N-02 delivered 1")
+        self.assertIn("запланировано 2", self.telegram.messages[-1]["text"])
+        self.send("/event N-02 delivered 2")
+        self.send("/event N-02 reported")
+        self.send("/publish")
+        self.assertIn("Взносы по СБП: 1 000,25 ₽", self.telegram.messages[-1]["text"])
+        self.assertEqual(len(self.store.for_chat(101).records), 4)
+
+    def test_position_cancellation_and_chat_isolation(self):
+        self.send("/need N-03 marketplace 4 Пеналы")
+        self.send("/need N-03 personal 1 Книги")
+        self.assertIn("Код уже используется", self.telegram.messages[-1]["text"])
+        self.send("/position N-03", chat_id=202)
+        self.assertIn("Позиция не найдена", self.telegram.messages[-1]["text"])
+        self.send("/cancel N-03")
+        self.assertIn("Закрыта без выполнения", self.telegram.messages[-1]["text"])
+        self.send("/event N-03 accepted 4")
+        self.assertIn("закрыта без выполнения", self.telegram.messages[-1]["text"])
+        self.send("/positions")
+        self.assertIn("N-03 — Пеналы · закрыта без выполнения", self.telegram.messages[-1]["text"])
+        self.send("/need N-04 marketplace 4 Пеналы")
+        self.send("/event N-04 accepted 4")
+        self.send("/cancel N-04")
+        self.assertIn("уже отражены операции", self.telegram.messages[-1]["text"])
+        self.assertEqual(len(self.bot.journal.records(101)), 1)
+
 
 if __name__ == "__main__":
     unittest.main()
