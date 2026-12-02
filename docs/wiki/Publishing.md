@@ -1,24 +1,17 @@
-# Публикация на GitVerse
+# Публикация на GitHub
 
-При необходимости войдите или зарегистрируйтесь на GitVerse. Создайте новый репозиторий `vmeste-v-shkolu-bot` без автоматической инициализации. Для учебной передачи выберите приватный репозиторий, а доступ преподавателю настройте по правилам курса.
+Код и история коммитов хранятся в [репозитории art1162/DashBoard](https://github.com/art1162/DashBoard). Полный проект РГР находится в ветке `codex/telegram-bot`. Ветка `development` содержит проверенную версию для демонстрации.
 
-В командах замените `YOUR_LOGIN` на свой логин или скопируйте HTTPS-адрес из меню **Код → Клонирование**. Команды выполняются из папки `DashBoard` после создания локальных веток. В новый репозиторий проверенная версия отправляется как `main`, имя `origin` остаётся у существующего источника.
-
-```powershell
-git remote add gitverse https://gitverse.ru/YOUR_LOGIN/vmeste-v-shkolu-bot.git
-git push -u gitverse development:main
-git push -u gitverse development
-git push -u gitverse codex/telegram-bot
-git ls-remote --heads gitverse
-```
-
-Проверьте клонирование в соседнюю папку. После клонирования установите зависимости и запустите тесты по `README.md`.
+Клонируйте рабочую ветку проекта, установите зависимости и запустите тесты по README.
 
 ```powershell
-git clone https://gitverse.ru/YOUR_LOGIN/vmeste-v-shkolu-bot.git ..\vmeste-v-shkolu-bot
-git -C ..\vmeste-v-shkolu-bot branch -a
+git clone --branch codex/telegram-bot https://github.com/art1162/DashBoard.git
+cd DashBoard
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+.\.venv\Scripts\python.exe -m unittest discover -s tests -v
 ```
 
-Для демонстрации Wiki создайте в репозитории четыре страницы из заготовок `Home.md`, `Domain.md`, `Process.md` и `Demo.md`. Если в профиле репозитория нет вкладки «Вики», проверьте её наличие в настройках репозитория. Свяжите страницы ссылками на их фактические URL. На главной странице укажите прямые ссылки на README и файлы из `docs/`, чтобы преподаватель мог открыть их из Wiki.
+Разработчик с правом записи сохраняет свои изменения локальным коммитом и отправляет их в рабочую ветку командой `git push origin codex/telegram-bot`.
 
-Справка GitVerse — [создание репозитория](https://gitverse.ru/docs/gitverse/basics/quick-start/), [клонирование](https://gitverse.ru/docs/collaborative/repositories/guides/repository-workflow/clone-repository) и [работа с Wiki](https://gitverse.ru/docs/collaborative/wiki/quick-start).
+Главная страница проекта и остальные материалы для показа расположены в [документации репозитория](Home.md). Их можно перенести во вкладку Wiki по [инструкции GitHub](https://docs.github.com/en/communities/documenting-your-project-with-wikis/about-wikis).

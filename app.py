@@ -151,10 +151,10 @@ app.clientside_callback(
     Output("upload-status", "className"), Output("categories", "options"),
     Output("categories", "value"), Output("channels", "options"),
     Output("channels", "value"), Output("period", "value"),
-    Input("csv-upload", "contents"), Input("dashboard-url", "hash"), Input("telegram-context", "data"),
+    Input("csv-upload", "contents"), Input("telegram-context", "data"),
     State("csv-upload", "filename"),
 )
-def load_data(contents, url_hash, telegram, filename):
+def load_data(contents, telegram, filename):
     if isinstance(telegram, dict):
         try:
             records, filename = load_mini_dashboard(telegram.get("init"), SnapshotStore.from_env())
@@ -174,16 +174,6 @@ def load_data(contents, url_hash, telegram, filename):
         except ValueError as error:
             return (no_update, str(error), "upload-error", no_update, no_update,
                     no_update, no_update, no_update)
-    elif url_hash and url_hash.startswith("#view="):
-        try:
-            snapshot = SnapshotStore.from_env().for_link(url_hash.removeprefix("#view="))
-        except (OSError, SQLiteError):
-            app.server.logger.exception("Не удалось прочитать снимок данных")
-            return None, "Хранилище дашборда недоступно.", "upload-error", [], [], [], [], "all"
-        if snapshot is None:
-            return (None, "Ссылка истекла или была заменена. Запросите /dashboard в боте.",
-                    "upload-error", [], [], [], [], "all")
-        records, filename = snapshot.records, snapshot.label
     else:
         raise PreventUpdate
 

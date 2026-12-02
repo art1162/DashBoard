@@ -17,11 +17,29 @@ TABS = (("Сводка", "s:all"), ("Позиции", "l:0"), ("Команды",
 FILTERS = (("Всё", "s:all"), ("30 дней", "s:30"), ("90 дней", "s:90"), ("Год", "s:365"))
 PAGE_SIZE = 4
 NO_SOURCE = "Добавьте операции, загрузите CSV или отправьте /demo."
+NEXT_LABEL = {
+    "accepted": "Записать приём", "delivered": "Записать выдачу", "reported": "Отметить отправку отчёта",
+    "donation": "Указать подтверждённый взнос", "purchase": "Указать фактический расход",
+}
 HELP = ("/need N-01 personal 3 Рюкзаки — создать позицию\n"
         "/position N-01 — посмотреть этапы\n"
         "/event N-01 accepted 3 — отметить приём\n"
         "/publish — обновить сводку из рабочего журнала\n"
         "/demo — загрузить учебный набор")
+
+
+def private_owner(query, message, allowed):
+    chat = message.get("chat", {})
+    chat_id = chat.get("id")
+    if (chat.get("type") == "private" and chat_id in allowed and message.get("message_id")
+            and query.get("from", {}).get("id") == chat_id):
+        return chat_id
+    return None
+
+
+def next_button(code, event, planned):
+    quantity = f" · {planned} шт." if event in {"accepted", "delivered"} else ""
+    return NEXT_LABEL[event] + quantity, f"record:{code}:{event}"
 
 
 def encode(value):
@@ -45,12 +63,12 @@ def position_state(length, channel, cancelled):
 
 
 class BotPanel:
-    def __init__(self, telegram, store, journal, allowed, send_link, mini_url=None):
+    def __init__(self, telegram, store, journal, allowed, send_app, mini_url=None):
         self.telegram = telegram
         self.store = store
         self.journal = journal
         self.allowed = allowed
-        self.send_link = send_link
+        self.send_app = send_app
         self.mini_url = mini_url
 
     def source(self, chat_id):
@@ -82,7 +100,8 @@ class BotPanel:
         rows = [[EVENT_NAMES[step].capitalize(), display_date(events[step][0]) if step in events else ""]
                 for step in STEPS[channel]]
         return {"view": "position", "code": code, "category": clipped(category, 40), "channel": CHANNELS[channel],
-                "plan": planned, "progress": position_state(len(events), channel, cancelled), "rows": rows}
+                "plan": planned, "progress": position_state(len(events), channel, cancelled), "rows": rows,
+                "next": next((step for step in STEPS[channel] if step not in events), None) if not cancelled else None}
 
     def view(self, chat_id, action):
         operation, _, value = action.partition(":")
@@ -94,16 +113,9 @@ class BotPanel:
             return self.position(chat_id, value)
         if action == "help":
             return {"view": "help", "text": HELP}
+        if action == "new":
+            return {"view": "new", "text": "Новая потребность\nВыберите, как поступит помощь."}
         raise ValueError("Обновите панель командой /panel.")
-
-    def dashboard(self, chat_id):
-        snapshot = self.store.for_chat(chat_id)
-        if snapshot:
-            return snapshot
-        records = self.journal.records(chat_id)
-        if records:
-            return self.store.save(chat_id, "Рабочий журнал Telegram", records)
-        raise ValueError(NO_SOURCE)
 
     def plain(self, state):
         view = state["view"]
@@ -113,13 +125,13 @@ class BotPanel:
                 label = "Весь период" if state["period"] == "all" else f"Последние {state['period']} дней"
                 text = f"Сводка · {label}\n{state['source']} · операций: {state['count']}\n\n" + "\n".join(
                     f"{label}: {value}" for label, value in zip(METRICS, state["values"]))
-                rows.extend((FILTERS, [("Ссылка на дашборд", "dash")]))
+                rows.append(FILTERS)
             else:
                 text = NO_SOURCE
         elif view == "positions":
             text = "Последние позиции\n\n" + ("\n".join(
                 f"{code} · {category} · {progress}" for code, category, progress, _, _ in state["rows"])
-                or "Пока нет позиций. Начните с /need.")
+                or "Пока нет позиций.")
             rows.extend([[(f"Открыть {code}", f"p:{code}")] for code, *_ in state["rows"]])
             page = state["page"]
             pages = [("‹ Назад", f"l:{page - 1}")] if page else []
@@ -131,8 +143,14 @@ class BotPanel:
             text = f"{state['code']} · {state['category']}\n{state['channel']} · {state['plan']} шт.\n\n"
             text += "\n".join(f"{'✓' if day else '○'} {label} {day}" for label, day in state["rows"])
             text += f"\n\n{state['progress']}"
+            if state["next"]:
+                rows.append([next_button(state["code"], state["next"], state["plan"])])
         else:
             text = state["text"]
+        if view == "new":
+            rows.extend([[(label, f"need:{channel}")] for channel, label in CHANNELS.items()])
+        elif view in {"summary", "positions", "help"}:
+            rows.append([("Новая потребность", "new")])
         markup = keyboard(rows)
         if self.mini_url:
             markup["inline_keyboard"].append([app_button(self.mini_url)])
@@ -146,9 +164,10 @@ class BotPanel:
     def send_widget(self, chat_id):
         state = self.summary(chat_id, "all")
         text, _ = self.plain(state)
+        markup = {"reply_markup": {"inline_keyboard": [[app_button(self.mini_url)]]}} if self.mini_url else {}
         self.telegram.call("sendWidget", chat_id=chat_id, html=HTML.read_text(encoding="utf-8"), width=360,
                            chat_data=encode(state), allow_queries=True, protect_content=True,
-                           caption=text + "\n\nПанель с кнопками — /panel")
+                           caption=text + "\n\nПанель с кнопками — /panel", **markup)
         logging.info("Telegram принял HTML-виджет.")
 
     def send_card(self, chat_id):
@@ -166,15 +185,12 @@ class BotPanel:
 
     def handle(self, query, native):
         message = query if native else query.get("message", {})
-        chat = message.get("chat", {})
-        chat_id = chat.get("id")
+        chat_id = private_owner(query, message, self.allowed)
         data = query.get("data", "")
-        permitted = (chat.get("type") == "private" and chat_id in self.allowed
-                     and query.get("from", {}).get("id") == chat_id and message.get("message_id"))
         error = None
-        snapshot = None
+        open_app = False
         state = None
-        if not permitted:
+        if chat_id is None:
             error = "Панель доступна в личном чате координатора."
         elif not isinstance(data, str) or not data.startswith(PREFIX):
             error = "Обновите панель командой /panel."
@@ -182,12 +198,15 @@ class BotPanel:
             try:
                 action = data[len(PREFIX):]
                 if action == "dash":
-                    snapshot = self.dashboard(chat_id)
+                    # Previously sent widgets can still ask for the old dashboard action.
+                    open_app = bool(self.mini_url)
+                    if not open_app:
+                        error = "Дашборд в Telegram пока не подключён."
                 else:
                     state = self.view(chat_id, action)
             except ValueError as exc:
                 error = str(exc)
-        notice = error or ("Ссылка отправлена в этот чат." if snapshot else None)
+        notice = error or ("Откройте приложение кнопкой в чате." if open_app else None)
         if native:
             payload = {"notice": notice} if notice else state
             self.telegram.call("answerWidgetQuery", widget_query_id=query["id"], data=encode(payload))
@@ -203,5 +222,5 @@ class BotPanel:
                 elif (text, markup) != (message.get("text"), message.get("reply_markup")):
                     self.telegram.call("editMessageText", chat_id=chat_id, message_id=message["message_id"],
                                        text=text, reply_markup=markup)
-        if snapshot:
-            self.send_link(chat_id, "Дашборд текущего набора.", snapshot.key)
+        if open_app:
+            self.send_app(chat_id)

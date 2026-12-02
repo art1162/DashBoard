@@ -7,7 +7,7 @@ import time
 import zlib
 from pathlib import Path
 from unittest.mock import patch
-from urllib.parse import urlencode, urlsplit
+from urllib.parse import urlencode
 
 from app import app, update_dashboard
 from bot import SchoolBot, Telegram, TelegramError, summary
@@ -27,11 +27,14 @@ CSV = (
 
 class TelegramStub:
     def __init__(self):
+        self.bot_id = 909
         self.messages = []
         self.downloads = []
         self.content = CSV
 
     def call(self, method, **params):
+        if method == "answerCallbackQuery":
+            return True
         if method != "sendMessage":
             raise AssertionError(method)
         self.messages.append(params)
@@ -49,19 +52,25 @@ class ProjectTest(unittest.TestCase):
         self.store = SnapshotStore(database)
         self.store.initialize()
         self.telegram = TelegramStub()
-        self.bot = SchoolBot(self.telegram, self.store, {101, 202}, "https://school.example/")
+        self.app_url = "https://school.example/telegram"
+        self.bot = SchoolBot(self.telegram, self.store, {101, 202}, self.app_url)
         self.client = app.server.test_client()
 
-    def send(self, text=None, *, document=None, chat_id=101, chat_type="private"):
+    def send(self, text=None, *, document=None, chat_id=101, chat_type="private", reply=None):
         message = {"chat": {"id": chat_id, "type": chat_type}}
         if document is not None:
             message["document"] = document
         if text is not None:
             message["text"] = text
+        if reply is not None:
+            message["reply_to_message"] = reply
         self.bot.handle({"message": message})
 
-    def dashboard_load(self, *, url_hash=None, contents=None, filename=None, telegram=None,
-                       changed="dashboard-url.hash"):
+    def tap(self, data, chat_id=101, actor=101):
+        self.bot.handle({"callback_query": {"id": "tap", "from": {"id": actor}, "data": data,
+                         "message": {"message_id": 9, "chat": {"id": chat_id, "type": "private"}}}})
+
+    def dashboard_load(self, *, contents=None, filename=None, telegram=None, changed="telegram-context.data"):
         callback_id = next(key for key in app.callback_map if key.startswith("..dataset.data"))
         return self.client.post("/_dash-update-component", json={
             "output": callback_id,
@@ -76,11 +85,15 @@ class ProjectTest(unittest.TestCase):
                 {"id": "period", "property": "value"},
             ],
             "inputs": [{"id": "csv-upload", "property": "contents", "value": contents},
-                       {"id": "dashboard-url", "property": "hash", "value": url_hash},
                        {"id": "telegram-context", "property": "data", "value": telegram}],
             "state": [{"id": "csv-upload", "property": "filename", "value": filename}],
             "changedPropIds": [changed],
         })
+
+    def open_dashboard(self, chat_id=101):
+        with patch.dict("os.environ", {"TELEGRAM_WEBAPP_HMAC_KEY": signing_key("123:TEST").hex(),
+                                      "BOT_ALLOWED_CHAT_IDS": "101,202"}):
+            return self.dashboard_load(telegram={"init": self.mini_launch_data(chat_id)})
 
     def test_demo_matches_existing_dashboard_metrics(self):
         self.send("/demo")
@@ -97,7 +110,8 @@ class ProjectTest(unittest.TestCase):
         self.assertIn("900,25 ₽", self.telegram.messages[-1]["text"])
         self.send("/dashboard")
         button = self.telegram.messages[-1]["reply_markup"]["inline_keyboard"][0][0]
-        response = self.dashboard_load(url_hash="#" + urlsplit(button["url"]).fragment)
+        self.assertEqual(button["web_app"]["url"], self.app_url)
+        response = self.open_dashboard()
         self.assertEqual(response.status_code, 200)
         result = response.get_json()["response"]
         self.assertEqual(result["dataset"]["data"], parse_csv(CSV))
@@ -139,26 +153,33 @@ class ProjectTest(unittest.TestCase):
         self.send("/summary", chat_id=202)
         self.assertIn("Активного набора нет", self.telegram.messages[-1]["text"])
 
-    def test_replacement_expiry_and_clear_invalidate_links(self):
+    def test_replacement_expiry_and_clear_invalidate_snapshots(self):
         with patch("snapshots.time.time", return_value=100):
-            old = self.store.save(101, "Старый", parse_csv(CSV))
+            self.store.save(101, "Старый", parse_csv(CSV))
             new = self.store.save(101, "Новый", parse_csv(CSV))
-            self.assertIsNone(self.store.for_link(old.key))
+            self.assertEqual(self.store.for_chat(101), new)
         with patch("snapshots.time.time", return_value=100 + SNAPSHOT_TTL):
-            self.assertIsNone(self.store.for_link(new.key))
             self.assertIsNone(self.store.for_chat(101))
-            stale = self.dashboard_load(url_hash=f"#view={new.key}").get_json()["response"]
+            stale = self.open_dashboard().get_json()["response"]
             self.assertIsNone(stale["dataset"]["data"])
-            self.assertIn("истекла", stale["upload-status"]["children"])
-        saved = self.store.save(101, "Тест", parse_csv(CSV))
+            self.assertIn("нет операций", stale["upload-status"]["children"])
+        self.store.save(101, "Тест", parse_csv(CSV))
         self.send("/clear")
-        self.assertIsNone(self.store.for_link(saved.key))
+        self.assertIsNone(self.store.for_chat(101))
 
-    def test_local_dashboard_uses_copyable_address(self):
-        self.bot = SchoolBot(self.telegram, self.store, {101}, "http://127.0.0.1:8050/")
-        self.send("/demo")
-        self.assertIn("http://127.0.0.1:8050/#view=", self.telegram.messages[-1]["text"])
-        self.assertNotIn("reply_markup", self.telegram.messages[-1])
+    def test_bot_never_offers_a_browser_dashboard(self):
+        for enabled in (True, False):
+            self.bot = SchoolBot(self.telegram, self.store, {101}, self.app_url if enabled else None)
+            for command in ("/demo", "/app", "/dashboard"):
+                self.send(command)
+                message = self.telegram.messages[-1]
+                self.assertNotIn("http", message["text"])
+                if enabled:
+                    button, = message["reply_markup"]["inline_keyboard"][0]
+                    self.assertEqual(button["web_app"], {"url": self.app_url})
+                    self.assertNotIn("url", button)
+                else:
+                    self.assertNotIn("reply_markup", message)
 
     def test_manual_dash_upload_and_example_download(self):
         self.assertEqual(self.client.get("/").status_code, 200)
@@ -193,7 +214,8 @@ class ProjectTest(unittest.TestCase):
         self.send("/publish")
         self.assertIn("Выдано вещей: 3 шт.", self.telegram.messages[-1]["text"])
         button = self.telegram.messages[-1]["reply_markup"]["inline_keyboard"][0][0]
-        response = self.dashboard_load(url_hash="#" + urlsplit(button["url"]).fragment)
+        self.assertEqual(button["web_app"]["url"], self.app_url)
+        response = self.open_dashboard()
         self.assertEqual(response.get_json()["response"]["dataset"]["data"], self.bot.journal.records(101))
         self.send("/demo")
         self.send("/clear")
@@ -329,7 +351,7 @@ class ProjectTest(unittest.TestCase):
         fields["hash"] = hmac.new(signing_key("123:TEST"), payload.encode(), "sha256").hexdigest()
         return urlencode(fields)
 
-    def test_mini_app_requires_signed_authorized_chat_and_rejects_browser_snapshot_keys(self):
+    def test_mini_app_requires_signed_authorized_chat_and_rejects_direct_upload(self):
         snapshot = self.store.save(101, "Тест Mini App", parse_csv(CSV))
         self.store.save(202, "Другой журнал", parse_csv(CSV))
         environment = {"TELEGRAM_WEBAPP_HMAC_KEY": signing_key("123:TEST").hex(),
@@ -345,7 +367,8 @@ class ProjectTest(unittest.TestCase):
                 self.assertIn(reason, payload["upload-status"]["children"])
             result = self.dashboard_load(telegram={"init": valid}, changed="telegram-context.data")
             self.assertEqual(result.get_json()["response"]["dataset"]["data"], snapshot.records)
-            self.assertEqual(self.dashboard_load(url_hash="#view=" + snapshot.key).status_code, 204)
+            self.assertEqual(self.dashboard_load(contents="data:text/csv;base64,abc", filename="other.csv",
+                                                 changed="csv-upload.contents").status_code, 204)
             self.assertEqual(self.client.get("/example.csv").status_code, 404)
 
     def test_mini_app_loads_working_journal_if_no_snapshot(self):
@@ -359,7 +382,7 @@ class ProjectTest(unittest.TestCase):
 
     def test_mini_app_uses_telegram_button_and_serves_sdk_only_on_its_page(self):
         url = mini_app_url("https://school.example/telegram/")
-        self.bot = SchoolBot(self.telegram, self.store, {101}, "http://127.0.0.1:8050/", url)
+        self.bot = SchoolBot(self.telegram, self.store, {101}, url)
         self.send("/app")
         button = self.telegram.messages[-1]["reply_markup"]["inline_keyboard"][0][0]
         self.assertEqual(button["web_app"]["url"], url)
@@ -371,7 +394,7 @@ class ProjectTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             mini_app_url("http://127.0.0.1:8050/telegram")
 
-    def test_panel_dashboard_sends_link_to_same_chat(self):
+    def test_old_widget_dashboard_action_sends_only_the_app_button(self):
         self.send("/need N-01 marketplace 2 Пеналы")
         self.send("/event N-01 accepted 2")
         query = {"id": "q3", "message_id": 56, "from": {"id": 101},
@@ -379,10 +402,44 @@ class ProjectTest(unittest.TestCase):
         with patch.object(self.telegram, "call") as call:
             self.bot.handle({"widget_query": query})
         self.assertEqual([entry.args[0] for entry in call.call_args_list], ["answerWidgetQuery", "sendMessage"])
-        snapshot = self.store.for_chat(101)
-        button = call.call_args.kwargs["reply_markup"]["inline_keyboard"][0][0]
-        self.assertEqual(urlsplit(button["url"]).fragment, f"view={snapshot.key}")
-        self.assertEqual(snapshot.records[0]["position_id"], "N-01")
+        self.assertEqual(call.call_args.kwargs["chat_id"], 101)
+        button, = call.call_args.kwargs["reply_markup"]["inline_keyboard"][0]
+        self.assertEqual(button["web_app"]["url"], self.app_url)
+        self.assertNotIn("url", button)
+
+    def test_buttons_register_and_complete_a_personal_position(self):
+        self.send("/need")
+        self.assertIn("aid1:need:personal", str(self.telegram.messages[-1]["reply_markup"]))
+        self.tap("aid1:need:personal")
+        prompt = self.telegram.messages[-1]
+        self.assertTrue(prompt["reply_markup"]["force_reply"])
+        self.send("N-10 3 Рюкзаки", reply={"text": prompt["text"], "from": {"id": self.telegram.bot_id}})
+        blocked = "aid1:record:N-10:delivered"
+        self.tap(blocked)
+        self.assertIn("предыдущий этап", self.telegram.messages[-1]["text"])
+        self.send("/position N-10")
+        for event in ("accepted", "delivered", "reported"):
+            button = self.telegram.messages[-1]["reply_markup"]
+            data = f"aid1:record:N-10:{event}"
+            self.assertIn(data, str(button))
+            self.tap(data)
+        self.tap("aid1:record:N-10:reported")
+        self.assertIn("Позиция закрыта", self.telegram.messages[-1]["text"])
+        self.assertEqual([row["event"] for row in self.bot.journal.records(101)], ["accepted", "delivered", "reported"])
+
+    def test_sbp_button_records_a_confirmed_amount_only_from_a_bot_prompt(self):
+        self.send("/need N-20 sbp 2 Пеналы")
+        self.tap("aid1:record:N-20:donation", actor=202)
+        self.assertEqual(self.bot.journal.records(101), [])
+        self.tap("aid1:record:N-20:donation")
+        prompt = self.telegram.messages[-1]
+        self.assertTrue(prompt["reply_markup"]["force_reply"])
+        self.send("1500,50", reply={"text": prompt["text"], "from": {"id": 990}})
+        self.assertEqual(self.bot.journal.records(101), [])
+        self.send("1500,50", reply={"text": prompt["text"], "from": {"id": self.telegram.bot_id}})
+        row, = self.bot.journal.records(101)
+        self.assertEqual(row["cents"], 150050)
+        self.assertIn("aid1:record:N-20:purchase", str(self.telegram.messages[-1]["reply_markup"]))
 
 
 if __name__ == "__main__":

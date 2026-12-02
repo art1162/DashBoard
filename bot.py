@@ -7,12 +7,12 @@ import time
 from datetime import date
 from uuid import uuid4
 from urllib.error import HTTPError, URLError
-from urllib.parse import quote, urlsplit
+from urllib.parse import quote
 from urllib.request import Request, urlopen
 
-from data import CHANNELS, MAX_FILE_BYTES, aggregate, display_amount, display_date, parse_csv, select_records
+from data import CHANNELS, MAX_FILE_BYTES, MONEY_EVENTS, aggregate, display_amount, display_date, parse_csv, select_records
 from miniapp import app_button, mini_app_url
-from panel import PERIODS, BotPanel
+from panel import PERIODS, PREFIX, BotPanel, keyboard, next_button, private_owner
 from snapshots import EXAMPLE_CSV, SnapshotStore
 from workflow import EVENT_NAMES, STEPS, AidJournal
 
@@ -30,11 +30,12 @@ HELP = (
     "Для анализа другого набора пришлите обезличенный CSV или используйте /demo.\n"
     "/summary — итоги за весь период.\n"
     "/summary 30 — итоги за последние 30 дней в файле. Также доступны 90 и 365.\n"
-    "/dashboard — открыть текущий набор на дашборде.\n"
-    "/clear — удалить набор и закрыть доступ по ссылке. Рабочий журнал сохраняется."
+    "/clear — очистить активный набор. Рабочий журнал сохраняется."
 )
 NO_SNAPSHOT = "Активного набора нет. Отправьте CSV или выполните /demo."
 JOURNAL_COMMANDS = {"/need", "/event", "/position", "/positions", "/cancel", "/publish"}
+NEED_PROMPT = "Новая потребность · "
+AMOUNT_PROMPTS = {"donation": "Подтверждённый взнос · ", "purchase": "Фактическая закупка · "}
 
 
 class TelegramError(Exception):
@@ -48,6 +49,7 @@ class TelegramError(Exception):
 
 class Telegram:
     def __init__(self, token):
+        self.bot_id = int(token.partition(":")[0])
         self.api_url = f"https://api.telegram.org/bot{token}/"
         self.file_url = f"https://api.telegram.org/file/bot{token}/"
 
@@ -118,35 +120,25 @@ def summary(records, period):
 
 
 class SchoolBot:
-    def __init__(self, telegram, store, allowed_chat_ids, dashboard_url, mini_url=None):
+    def __init__(self, telegram, store, allowed_chat_ids, mini_url=None):
         self.telegram = telegram
         self.store = store
         self.journal = AidJournal(store)
         self.allowed_chat_ids = allowed_chat_ids
-        self.dashboard_url = dashboard_url
         self.mini_url = mini_url
-        self.local_url = urlsplit(dashboard_url).hostname in {"localhost", "127.0.0.1", "::1"}
-        self.panel = BotPanel(telegram, store, self.journal, allowed_chat_ids, self.send, mini_url)
+        self.panel = BotPanel(telegram, store, self.journal, allowed_chat_ids, self.send_app, mini_url)
 
-    def send(self, chat_id, text, key=None):
+    def send(self, chat_id, text, *, markup=None, show_app=False):
         params = {"chat_id": chat_id, "text": text, "link_preview_options": {"is_disabled": True}}
-        buttons = []
-        if self.mini_url:
-            buttons.append([app_button(self.mini_url)])
-        if key:
-            url = f"{self.dashboard_url}#view={key}"
-            if self.local_url:
-                if not self.mini_url:
-                    params["text"] += f"\n\nСкопируйте адрес в браузер на компьютере с дашбордом:\n{url}"
-            else:
-                buttons.append([{"text": "В браузере" if self.mini_url else "Открыть дашборд", "url": url}])
-        if buttons and key:
-            params["reply_markup"] = {"inline_keyboard": buttons}
+        if show_app and self.mini_url:
+            markup = {"inline_keyboard": [[app_button(self.mini_url)]]}
+        if markup:
+            params["reply_markup"] = markup
         self.telegram.call("sendMessage", **params)
 
     def send_app(self, chat_id):
         if not self.mini_url:
-            self.send(chat_id, "Mini App ещё не подключён. Команда /dashboard открывает обычный дашборд.")
+            self.send(chat_id, "Дашборд в Telegram пока не подключён.")
             return
         self.telegram.call("sendMessage", chat_id=chat_id, text="Вместе в школу\nСводка и графики по вашему журналу.",
                            protect_content=True, reply_markup={"inline_keyboard": [[app_button(self.mini_url)]]})
@@ -158,8 +150,8 @@ class SchoolBot:
 
     def import_csv(self, chat_id, raw, label):
         records = parse_csv(raw)
-        snapshot = self.store.save(chat_id, label, records)
-        self.send(chat_id, f"Набор загружен.\n\n{summary(records, 'all')}", snapshot.key)
+        self.store.save(chat_id, label, records)
+        self.send(chat_id, f"Набор загружен.\n\n{summary(records, 'all')}", show_app=True)
 
     def open_panel(self, chat_id, native):
         if native:
@@ -184,6 +176,7 @@ class SchoolBot:
         lines = [f"{code} — {category}", f"Канал: {CHANNELS[channel]}", f"План: {planned} шт.",
                  f"Дата регистрации: {display_date(registered)}", ""]
         steps = STEPS[channel]
+        markup = None
         for event in steps:
             if event in events:
                 day, cents, quantity = events[event]
@@ -198,10 +191,80 @@ class SchoolBot:
             example = {"donation": " 1500", "purchase": " 1200", "accepted": f" {planned}",
                        "delivered": f" {planned}", "reported": ""}[upcoming]
             lines.extend((f"Следующий шаг — {EVENT_NAMES[upcoming]}.", f"/event {code} {upcoming}{example}"))
-        self.send(chat_id, "\n".join(lines))
+            markup = keyboard([[next_button(code, upcoming, planned)]])
+        self.send(chat_id, "\n".join(lines), markup=markup)
+
+    def need_prompt(self, chat_id, channel):
+        self.send(chat_id, f"{NEED_PROMPT}{CHANNELS[channel]}\n"
+                  "Ответьте на это сообщение: код, количество и категория. Пример: N-01 3 Рюкзаки.",
+                  markup={"force_reply": True, "input_field_placeholder": "N-01 3 Рюкзаки"})
+
+    def amount_prompt(self, chat_id, code, event):
+        self.send(chat_id, f"{AMOUNT_PROMPTS[event]}{code}\nОтветьте суммой в рублях. Пример: 1200,50.",
+                  markup={"force_reply": True, "input_field_placeholder": "1200,50"})
+
+    def handle_workflow_reply(self, chat_id, message, text):
+        reply = message.get("reply_to_message", {})
+        if not text or reply.get("from", {}).get("id") != self.telegram.bot_id:
+            return False
+        header, _, _ = (reply.get("text") or "").partition("\n")
+        for channel, label in CHANNELS.items():
+            if header == NEED_PROMPT + label:
+                parts = text.split(maxsplit=2)
+                if len(parts) != 3:
+                    self.need_prompt(chat_id, channel)
+                    return True
+                code, quantity, category = parts
+                self.handle_journal(chat_id, "/need", f"{code} {channel} {quantity} {category}")
+                return True
+        for event, start in AMOUNT_PROMPTS.items():
+            if header.startswith(start):
+                if len(text.split()) != 1:
+                    self.amount_prompt(chat_id, header.removeprefix(start), event)
+                    return True
+                self.handle_journal(chat_id, "/event", f"{header.removeprefix(start)} {event} {text}")
+                return True
+        return False
+
+    def handle_workflow_button(self, query):
+        data = query.get("data", "")
+        if not isinstance(data, str) or not data.startswith((PREFIX + "need:", PREFIX + "record:")):
+            return False
+        chat_id = private_owner(query, query.get("message", {}), self.allowed_chat_ids)
+        if chat_id is None:
+            self.telegram.call("answerCallbackQuery", callback_query_id=query["id"],
+                               text="Действие доступно в личном чате координатора.")
+            return True
+        self.telegram.call("answerCallbackQuery", callback_query_id=query["id"])
+        try:
+            operation, _, value = data.removeprefix(PREFIX).partition(":")
+            if operation == "need" and value in CHANNELS:
+                self.need_prompt(chat_id, value)
+            elif operation == "record":
+                code, _, event = value.partition(":")
+                _, (_, channel, planned, _, cancelled), events = self.journal.status(chat_id, code)
+                if cancelled or event not in STEPS[channel]:
+                    raise ValueError("Откройте актуальную карточку позиции через /position.")
+                if event in events:
+                    self.show_position(chat_id, code)
+                    return True
+                if event != STEPS[channel][len(events)]:
+                    raise ValueError("Сначала завершите предыдущий этап. Проверьте /position.")
+                if event in MONEY_EVENTS:
+                    self.amount_prompt(chat_id, code, event)
+                else:
+                    value = str(planned) if event != "reported" else ""
+                    self.handle_journal(chat_id, "/event", f"{code} {event} {value}")
+        except ValueError as error:
+            self.send(chat_id, str(error))
+        return True
 
     def handle_journal(self, chat_id, command, argument):
         if command == "/need":
+            if not argument:
+                text, markup = self.panel.plain(self.panel.view(chat_id, "new"))
+                self.send(chat_id, text, markup=markup)
+                return
             parts = argument.split(maxsplit=3)
             if len(parts) != 4:
                 raise ValueError("Формат: /need N-01 personal 3 Рюкзаки")
@@ -241,8 +304,8 @@ class SchoolBot:
             if not records:
                 self.send(chat_id, "В рабочем журнале пока нет выполненных этапов. Используйте /event.")
                 return
-            snapshot = self.store.save(chat_id, "Рабочий журнал Telegram", records)
-            self.send(chat_id, f"Рабочий журнал открыт в дашборде.\n\n{summary(records, 'all')}", snapshot.key)
+            self.store.save(chat_id, "Рабочий журнал Telegram", records)
+            self.send(chat_id, f"Данные приложения обновлены.\n\n{summary(records, 'all')}", show_app=True)
 
     def receive_document(self, chat_id, document):
         filename = document.get("file_name") or ""
@@ -260,6 +323,8 @@ class SchoolBot:
     def handle(self, update):
         for field in ("widget_query", "callback_query"):
             if field in update:
+                if field == "callback_query" and self.handle_workflow_button(update[field]):
+                    return
                 self.panel.handle(update[field], native=field == "widget_query")
                 return
         message = update.get("message", {})
@@ -274,11 +339,18 @@ class SchoolBot:
             if command == "/start":
                 self.send(chat_id, f"Доступ выдаёт администратор. ID этого чата: {chat_id}.")
             return
+        if not command.startswith("/") and "reply_to_message" in message:
+            try:
+                if self.handle_workflow_reply(chat_id, message, text):
+                    return
+            except ValueError as error:
+                self.send(chat_id, str(error))
+                return
         if "document" in message:
             self.receive_document(chat_id, message["document"])
         elif command in {"/start", "/panel", "/widget"}:
             self.open_panel(chat_id, native=command == "/widget")
-        elif command == "/app":
+        elif command in {"/app", "/dashboard"}:
             self.send_app(chat_id)
         elif command == "/menu":
             self.panel.send_menu(chat_id)
@@ -292,14 +364,7 @@ class SchoolBot:
             self.import_csv(chat_id, EXAMPLE_CSV.read_bytes(), "Учебный пример")
         elif command == "/clear":
             self.store.clear(chat_id)
-            self.send(chat_id, "Набор удалён. Ссылка закрыта для новых открытий.")
-        elif command == "/dashboard":
-            snapshot = self.store.for_chat(chat_id)
-            if snapshot:
-                self.send(chat_id, "Дашборд текущего набора. Ссылка действует до 24 часов с момента загрузки.",
-                          snapshot.key)
-            else:
-                self.send(chat_id, NO_SNAPSHOT)
+            self.send(chat_id, "Активный набор очищен. Рабочий журнал сохранён.")
         elif command == "/summary":
             period = PERIODS.get(words[1] if len(words) == 2 else "all")
             if period is None or len(words) > 2:
@@ -343,17 +408,6 @@ def main():
         allowed = {int(value) for value in os.environ.get("BOT_ALLOWED_CHAT_IDS", "").split(",") if value.strip()}
     except ValueError:
         raise SystemExit("BOT_ALLOWED_CHAT_IDS должен содержать числовые ID через запятую.") from None
-    dashboard_url = os.environ.get("DASHBOARD_URL", "http://127.0.0.1:8050/").strip()
-    try:
-        parsed_url = urlsplit(dashboard_url)
-        local = parsed_url.hostname in {"localhost", "127.0.0.1", "::1"}
-        valid = (parsed_url.hostname and parsed_url.port != 0 and not parsed_url.username
-                 and not parsed_url.password and not parsed_url.fragment and not parsed_url.query
-                 and (parsed_url.scheme == "https" or (local and parsed_url.scheme == "http")))
-    except ValueError:
-        valid = False
-    if not valid:
-        raise SystemExit("Укажите HTTPS-адрес дашборда или локальный HTTP-адрес в DASHBOARD_URL.")
     try:
         mini_url = mini_app_url(os.environ.get("TELEGRAM_MINI_APP_URL", ""))
     except ValueError as error:
@@ -363,7 +417,7 @@ def main():
     store.initialize()
     if not allowed:
         logging.info("Режим настройки. Отправьте /start боту и добавьте ID в BOT_ALLOWED_CHAT_IDS.")
-    SchoolBot(Telegram(token), store, allowed, dashboard_url, mini_url).poll()
+    SchoolBot(Telegram(token), store, allowed, mini_url).poll()
 
 
 if __name__ == "__main__":
