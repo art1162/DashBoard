@@ -248,7 +248,7 @@
         <mxCell id="bot" style="whiteSpace=wrap;html=0;fillColor=#e6edf7;strokeColor=#314765;fontColor=#172943;fontSize=16;fontFamily=Arial;fontStyle=1;strokeColor=#a8b7cc;align=left;spacingLeft=12;verticalAlign=top;spacingTop=7;" value="Telegram-бот" parent="1" vertex="1">
           <mxGeometry x="24" y="158" width="1592" height="335" as="geometry" />
         </mxCell>
-        <mxCell id="dash" style="whiteSpace=wrap;html=0;fillColor=#e6edf7;strokeColor=#314765;fontColor=#172943;fontSize=16;fontFamily=Arial;fontStyle=1;strokeColor=#a8b7cc;align=left;spacingLeft=12;verticalAlign=top;spacingTop=7;" value="Dash" parent="1" vertex="1">
+        <mxCell id="dash" style="whiteSpace=wrap;html=0;fillColor=#e6edf7;strokeColor=#314765;fontColor=#172943;fontSize=16;fontFamily=Arial;fontStyle=1;strokeColor=#a8b7cc;align=left;spacingLeft=12;verticalAlign=top;spacingTop=7;" value="Telegram Mini App" parent="1" vertex="1">
           <mxGeometry x="24" y="524" width="1592" height="158" as="geometry" />
         </mxCell>
         <mxCell id="hint" style="whiteSpace=wrap;html=0;fillColor=#ffffff;strokeColor=#314765;fontColor=#172943;fontSize=14;fontFamily=Arial;fontStyle=0;strokeColor=none;align=left;" value="Сплошные стрелки — действия внутри системы. Пунктир — запрос или ответ координатора." parent="1" vertex="1">
@@ -375,10 +375,10 @@
         <mxCell id="save" style="whiteSpace=wrap;html=0;fillColor=#dff4ef;strokeColor=#314765;fontColor=#172943;fontSize=15;fontFamily=Arial;fontStyle=0;rounded=1;arcSize=15;strokeWidth=1.6;" value="Сохранить набор&#10;в SQLite" parent="1" vertex="1">
           <mxGeometry x="744" y="250" width="172" height="61" as="geometry" />
         </mxCell>
-        <mxCell id="summarize" style="whiteSpace=wrap;html=0;fillColor=#dff4ef;strokeColor=#314765;fontColor=#172943;fontSize=15;fontFamily=Arial;fontStyle=0;rounded=1;arcSize=15;strokeWidth=1.6;" value="Посчитать показатели&#10;и создать ссылку" parent="1" vertex="1">
+        <mxCell id="summarize" style="whiteSpace=wrap;html=0;fillColor=#dff4ef;strokeColor=#314765;fontColor=#172943;fontSize=15;fontFamily=Arial;fontStyle=0;rounded=1;arcSize=15;strokeWidth=1.6;" value="Посчитать показатели" parent="1" vertex="1">
           <mxGeometry x="975" y="250" width="183" height="61" as="geometry" />
         </mxCell>
-        <mxCell id="send" style="whiteSpace=wrap;html=0;fillColor=#dff4ef;strokeColor=#314765;fontColor=#172943;fontSize=15;fontFamily=Arial;fontStyle=0;rounded=1;arcSize=15;strokeWidth=1.6;" value="Отправить сводку&#10;и ссылку" parent="1" vertex="1">
+        <mxCell id="send" style="whiteSpace=wrap;html=0;fillColor=#dff4ef;strokeColor=#314765;fontColor=#172943;fontSize=15;fontFamily=Arial;fontStyle=0;rounded=1;arcSize=15;strokeWidth=1.6;" value="Отправить сводку&#10;и кнопку Mini App" parent="1" vertex="1">
           <mxGeometry x="1218" y="250" width="176" height="61" as="geometry" />
         </mxCell>
         <mxCell id="end" style="whiteSpace=wrap;html=0;fillColor=#e6f4ee;strokeColor=#314765;fontColor=#172943;fontSize=15;fontFamily=Arial;fontStyle=0;ellipse;strokeWidth=4;" value="" parent="1" vertex="1">
@@ -390,7 +390,7 @@
         <mxCell id="ds_envelope" parent="ds" vertex="1" connectable="0" style="shape=mxgraph.cisco.misc.envelope;fillColor=none;strokeColor=#314765;">
           <mxGeometry x="9" y="11" width="16" height="11" as="geometry" />
         </mxCell>
-        <mxCell id="read" style="whiteSpace=wrap;html=0;fillColor=#dff4ef;strokeColor=#314765;fontColor=#172943;fontSize=15;fontFamily=Arial;fontStyle=0;rounded=1;arcSize=15;strokeWidth=1.6;" value="Найти набор&#10;по ключу и сроку" parent="1" vertex="1">
+        <mxCell id="read" style="whiteSpace=wrap;html=0;fillColor=#dff4ef;strokeColor=#314765;fontColor=#172943;fontSize=15;fontFamily=Arial;fontStyle=0;rounded=1;arcSize=15;strokeWidth=1.6;" value="Проверить подпись,&#10;сеанс и ID" parent="1" vertex="1">
           <mxGeometry x="195" y="587" width="190" height="63" as="geometry" />
         </mxCell>
         <mxCell id="validkey" style="whiteSpace=wrap;html=0;fillColor=#fff2d6;strokeColor=#314765;fontColor=#172943;fontSize=15;fontFamily=Arial;fontStyle=1;rhombus;strokeWidth=2;fontSize=23;" value="×" parent="1" vertex="1">
@@ -399,7 +399,7 @@
         <mxCell id="show" style="whiteSpace=wrap;html=0;fillColor=#dff4ef;strokeColor=#314765;fontColor=#172943;fontSize=15;fontFamily=Arial;fontStyle=0;rounded=1;arcSize=15;strokeWidth=1.6;" value="Показать показатели,&#10;фильтры и графики" parent="1" vertex="1">
           <mxGeometry x="551" y="550" width="179" height="59" as="geometry" />
         </mxCell>
-        <mxCell id="expired" style="whiteSpace=wrap;html=0;fillColor=#dff4ef;strokeColor=#314765;fontColor=#172943;fontSize=15;fontFamily=Arial;fontStyle=0;rounded=1;arcSize=15;strokeWidth=1.6;" value="Показать сообщение&#10;о недоступной ссылке" parent="1" vertex="1">
+        <mxCell id="expired" style="whiteSpace=wrap;html=0;fillColor=#dff4ef;strokeColor=#314765;fontColor=#172943;fontSize=15;fontFamily=Arial;fontStyle=0;rounded=1;arcSize=15;strokeWidth=1.6;" value="Показать сообщение&#10;о недоступном входе" parent="1" vertex="1">
           <mxGeometry x="551" y="615" width="179" height="57" as="geometry" />
         </mxCell>
         <mxCell id="de" style="whiteSpace=wrap;html=0;fillColor=#e6f4ee;strokeColor=#314765;fontColor=#172943;fontSize=15;fontFamily=Arial;fontStyle=0;ellipse;strokeWidth=4;" value="" parent="1" vertex="1">
@@ -411,10 +411,10 @@
         <mxCell id="csvlabel" style="whiteSpace=wrap;html=0;fillColor=#ffffff;strokeColor=#314765;fontColor=#172943;fontSize=14;fontFamily=Arial;fontStyle=0;strokeColor=none;align=center;" value="CSV или /demo" parent="1" vertex="1">
           <mxGeometry x="125" y="208" width="156" height="20" as="geometry" />
         </mxCell>
-        <mxCell id="linklabel" style="whiteSpace=wrap;html=0;fillColor=#ffffff;strokeColor=#314765;fontColor=#172943;fontSize=14;fontFamily=Arial;fontStyle=0;strokeColor=none;align=center;" value="Сводка и адрес" parent="1" vertex="1">
+        <mxCell id="linklabel" style="whiteSpace=wrap;html=0;fillColor=#ffffff;strokeColor=#314765;fontColor=#172943;fontSize=14;fontFamily=Arial;fontStyle=0;strokeColor=none;align=center;" value="Сводка и кнопка" parent="1" vertex="1">
           <mxGeometry x="1309" y="164" width="203" height="20" as="geometry" />
         </mxCell>
-        <mxCell id="clicklabel" style="whiteSpace=wrap;html=0;fillColor=#ffffff;strokeColor=#314765;fontColor=#172943;fontSize=14;fontFamily=Arial;fontStyle=0;strokeColor=none;align=center;" value="Координатор открывает полученный адрес" parent="1" vertex="1">
+        <mxCell id="clicklabel" style="whiteSpace=wrap;html=0;fillColor=#ffffff;strokeColor=#314765;fontColor=#172943;fontSize=14;fontFamily=Arial;fontStyle=0;strokeColor=none;align=center;" value="Координатор открывает Mini App" parent="1" vertex="1">
           <mxGeometry x="1111" y="561" width="360" height="20" as="geometry" />
         </mxCell>
         <mxCell id="allowyes" style="whiteSpace=wrap;html=0;fillColor=#ffffff;strokeColor=#314765;fontColor=#172943;fontSize=14;fontFamily=Arial;fontStyle=0;strokeColor=none;align=center;" value="Да" parent="1" vertex="1">
