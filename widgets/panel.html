@@ -1,0 +1,180 @@
+<!doctype html>
+<html lang="ru">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Вместе в школу</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --ink: var(--tg-theme-text-color, light-dark(#211837, #f3edfa));
+    --muted: var(--tg-theme-subtitle-text-color, light-dark(#645973, #c8b9d8));
+    --surface: var(--tg-theme-secondary-bg-color, light-dark(#f4eff9, #2b2536));
+    --line: var(--tg-theme-section-separator-color, light-dark(#e2d9ed, #484054));
+    --accent: var(--tg-theme-button-color, light-dark(#6945a7, #bba1eb));
+    --on-accent: var(--tg-theme-button-text-color, light-dark(#fff, #211137));
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; color: var(--ink); font: 14px/1.35 system-ui, sans-serif; }
+  .panel { padding: 14px; }
+  h1, h2, p { margin: 0; }
+  h1 { font-size: 23px; line-height: 1.1; letter-spacing: -.5px; }
+  h2 { font-size: 16px; }
+  header { display: flex; align-items: center; gap: 10px; margin-bottom: 12px; }
+  .mark { width: 40px; height: 40px; flex: 0 0 40px; display: grid; place-items: center;
+    border-radius: 12px; background: var(--accent); color: var(--on-accent); }
+  .mark svg { width: 24px; height: 24px; }
+  button { font: inherit; color: inherit; background: var(--surface); border: 0; border-radius: 9px;
+    min-height: 44px; padding: 7px 8px; cursor: pointer; }
+  button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+  button:disabled { opacity: .63; }
+  .tabs, .filters { display: flex; gap: 4px; }
+  .tabs { padding: 3px; border-radius: 12px; background: var(--surface); }
+  .tabs button, .filters button { flex: 1; min-width: 0; padding: 6px 2px; font-size: 12px; font-weight: 650; }
+  .tabs .selected, .primary { background: var(--accent); color: var(--on-accent); }
+  .filters .selected { box-shadow: inset 0 0 0 2px var(--accent); }
+  .filters { margin: 8px 0; }
+  #content { margin-top: 12px; }
+  .muted, .meta { color: var(--muted); font-size: 12px; }
+  .context { margin-bottom: 5px; }
+  .metrics { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
+  .metric { background: var(--surface); border-radius: 10px; padding: 9px; min-height: 58px; }
+  .value { display: block; font-size: 19px; font-weight: 740; letter-spacing: -.4px; overflow-wrap: anywhere; }
+  .primary { width: 100%; margin-top: 8px; font-weight: 700; }
+  .entry { display: flex; width: 100%; text-align: left; align-items: center; justify-content: space-between;
+    gap: 8px; padding: 6px 9px; margin-top: 5px; }
+  .entry strong, .entry small { display: block; overflow-wrap: anywhere; }
+  .entry > span:first-child { min-width: 0; }
+  .entry > span:last-child { flex: 0 0 auto; }
+  .row { display: flex; align-items: center; justify-content: space-between; gap: 10px;
+    min-height: 35px; border-bottom: 1px solid var(--line); }
+  .pages { display: flex; align-items: center; justify-content: space-between; gap: 6px; margin-top: 6px; }
+  .empty { padding: 12px; border-radius: 10px; background: var(--surface); }
+  .commands { white-space: pre-line; font-size: 13px; }
+  #notice { min-height: 17px; margin-top: 6px; }
+  @media (max-width: 260px) {
+    .panel { padding: 9px; }
+    h1 { font-size: 19px; }
+    .value { font-size: 16px; }
+    .entry { font-size: 12px; }
+  }
+</style>
+<div class="panel">
+  <header>
+    <span class="mark" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5.5h4.5c1.3 0 2.5.6 3.5 1.5 1-.9 2.2-1.5 3.5-1.5H20v12h-4.5c-1.3 0-2.5.6-3.5 1.5-1-.9-2.2-1.5-3.5-1.5H4zM12 7v12M7 10h2m6 0h2"/></svg></span>
+    <h1>Вместе в школу</h1>
+  </header>
+  <nav class="tabs" id="tabs" aria-label="Разделы"></nav>
+  <section id="content" aria-live="polite"></section>
+  <p id="notice" class="muted" role="status"></p>
+</div>
+<script>
+  const tg = window.TelegramWidget;
+  const $ = id => document.getElementById(id);
+  const labels = ['Взносы по СБП', 'Закупки фонда', 'Выдано вещей', 'Отправлено отчётов'];
+  const tabs = [['Сводка', 's:all', 'summary'], ['Позиции', 'l:0', 'positions'], ['Команды', 'help', 'help']];
+  const periods = [['Всё', 'all'], ['30 дней', '30'], ['90 дней', '90'], ['Год', '365']];
+  let state = {view: 'summary', period: 'all', source: '', values: []};
+  let pending = false;
+
+  function node(parent, tag, text, style) {
+    const item = document.createElement(tag);
+    if (text) item.textContent = text;
+    if (style) item.className = style;
+    parent.appendChild(item);
+    return item;
+  }
+
+  function button(parent, text, action, style, selected) {
+    const item = node(parent, 'button', text, style);
+    if (selected !== undefined) item.setAttribute('aria-pressed', String(selected));
+    if (selected) item.classList.add('selected');
+    item.addEventListener('click', () => request(action));
+    return item;
+  }
+
+  function summary(body) {
+    if (!state.source) {
+      node(body, 'p', 'Добавьте операции, загрузите CSV или отправьте /demo.', 'empty');
+      button(body, 'Обновить сводку', 's:all', 'primary');
+      return;
+    }
+    node(body, 'p', state.source + ' · операций: ' + state.count, 'muted context');
+    const filters = node(body, 'div', '', 'filters');
+    periods.forEach(([label, period]) => button(filters, label, 's:' + period, '', state.period === period));
+    const grid = node(body, 'div', '', 'metrics');
+    labels.forEach((label, index) => {
+      const card = node(grid, 'div', '', 'metric');
+      node(card, 'span', label, 'muted');
+      node(card, 'strong', state.values[index], 'value');
+    });
+    button(body, 'Получить ссылку на дашборд', 'dash', 'primary');
+  }
+
+  function positions(body) {
+    node(body, 'h2', 'Последние позиции');
+    if (!state.rows.length) node(body, 'p', 'Создайте первую позицию командой /need.', 'empty');
+    state.rows.forEach(([code, category, progress, done, total]) => {
+      const item = button(body, '', 'p:' + code, 'entry');
+      const text = node(item, 'span');
+      node(text, 'strong', code + ' · ' + category);
+      node(text, 'small', progress, 'muted');
+      node(item, 'span', done + '/' + total + ' ›', 'meta');
+    });
+    if (state.last) {
+      const pages = node(body, 'div', '', 'pages');
+      if (state.page) button(pages, '‹ Назад', 'l:' + (state.page - 1));
+      node(pages, 'span', (state.page + 1) + ' / ' + (state.last + 1), 'muted');
+      if (state.page < state.last) button(pages, 'Дальше ›', 'l:' + (state.page + 1));
+    }
+  }
+
+  function detail(body) {
+    node(body, 'h2', state.code + ' · ' + state.category);
+    node(body, 'p', state.channel + ' · ' + state.plan + ' шт.', 'muted context');
+    const closed = state.progress === 'Отменена';
+    state.rows.forEach(([label, date]) => {
+      const row = node(body, 'div', '', 'row');
+      node(row, 'span', (date ? '✓ ' : '○ ') + label);
+      const next = state.progress === label;
+      node(row, 'span', date || (closed ? '—' : next ? 'Следующий' : 'Ожидает'), 'muted');
+    });
+    if (closed) node(body, 'p', 'Позиция отменена.', 'muted context');
+    button(body, 'К списку позиций', 'l:0', 'primary');
+  }
+
+  function render() {
+    const nav = $('tabs');
+    const body = $('content');
+    nav.textContent = '';
+    body.textContent = '';
+    const current = state.view === 'position' ? 'positions' : state.view;
+    tabs.forEach(([label, action, view]) => button(nav, label, action, '', view === current));
+    if (state.view === 'summary') summary(body);
+    else if (state.view === 'positions') positions(body);
+    else if (state.view === 'position') detail(body);
+    else node(body, 'p', state.text, 'empty commands');
+  }
+
+  function request(action) {
+    if (!tg || pending) return;
+    pending = true;
+    $('notice').textContent = 'Обновляю…';
+    tg.request('aid1:' + action).then(answer => {
+      const result = JSON.parse(answer.result || '{}');
+      if (result.view) {
+        state = result;
+        render();
+      }
+      $('notice').textContent = result.notice || '';
+    }).catch(() => {
+      $('notice').textContent = 'Не удалось обновить. Повторите или откройте /menu.';
+    }).then(() => { pending = false; });
+  }
+
+  if (tg && tg.chatData) {
+    try { state = JSON.parse(tg.chatData); } catch (_) {}
+  }
+  render();
+  if (tg) tg.ready();
+</script>
+</html>

@@ -2,12 +2,13 @@ import base64
 import json
 import tempfile
 import unittest
+import zlib
 from pathlib import Path
 from unittest.mock import patch
 from urllib.parse import urlsplit
 
 from app import app, update_dashboard
-from bot import SchoolBot, Telegram, summary
+from bot import SchoolBot, Telegram, TelegramError, summary
 from data import MAX_FILE_BYTES, parse_csv
 from snapshots import EXAMPLE_CSV, SNAPSHOT_TTL, SnapshotStore
 
@@ -232,6 +233,67 @@ class ProjectTest(unittest.TestCase):
         self.send("/cancel N-04")
         self.assertIn("уже отражены операции", self.telegram.messages[-1]["text"])
         self.assertEqual(len(self.bot.journal.records(101)), 1)
+
+    def test_native_panel_sends_protected_widget_within_size_limits(self):
+        self.store.save(101, "Тест", parse_csv(CSV))
+        with patch.object(self.telegram, "call") as call:
+            self.send("/start")
+        self.assertEqual(call.call_args.args, ("sendWidget",))
+        payload = call.call_args.kwargs
+        self.assertTrue(payload["allow_queries"])
+        self.assertTrue(payload["protect_content"])
+        self.assertEqual(json.loads(payload["chat_data"])["count"], 4)
+        self.assertLessEqual(len(payload["chat_data"].encode()), 1024)
+        html = payload["html"].encode()
+        self.assertLessEqual(len(html), 32768)
+        self.assertLessEqual(len(zlib.compress(html, 9)), 4096)
+
+    def test_widget_taps_filter_records_and_open_position(self):
+        self.store.save(101, "Тест", parse_csv(CSV))
+        self.send("/need N-01 sbp 2 Одежда")
+        self.send("/event N-01 donation 1500")
+        query = {"id": "q1", "message_id": 55, "from": {"id": 101},
+                 "chat": {"id": 101, "type": "private"}}
+        with patch.object(self.telegram, "call") as call:
+            for action, view in [("s:30", "summary"), ("l:0", "positions"), ("p:N-01", "position")]:
+                self.bot.handle({"widget_query": {**query, "data": f"aid1:{action}"}})
+                self.assertEqual(call.call_args.args, ("answerWidgetQuery",))
+                result = json.loads(call.call_args.kwargs["data"])
+                self.assertEqual(result["view"], view)
+                if view == "summary":
+                    self.assertEqual(result["count"], 3)
+                elif view == "position":
+                    self.assertEqual(result["progress"], "Закупка")
+            self.bot.handle({"widget_query": {**query, "data": "aid1:p:N-01", "from": {"id": 202}}})
+        self.assertIn("личном чате", json.loads(call.call_args.kwargs["data"])["notice"])
+
+    def test_panel_fallback_has_working_inline_buttons(self):
+        self.store.save(101, "Тест", parse_csv(CSV))
+        with patch.object(self.telegram, "call", side_effect=[TelegramError(404), None]) as call:
+            self.send("/panel")
+        self.assertEqual([entry.args[0] for entry in call.call_args_list], ["sendWidget", "sendMessage"])
+        message = call.call_args.kwargs
+        action = message["reply_markup"]["inline_keyboard"][1][1]["callback_data"]
+        query = {"id": "q2", "from": {"id": 101}, "data": action,
+                 "message": {"message_id": 9, "chat": {"id": 101, "type": "private"},
+                             "text": message["text"], "reply_markup": message["reply_markup"]}}
+        with patch.object(self.telegram, "call") as call:
+            self.bot.handle({"callback_query": query})
+        self.assertEqual([entry.args[0] for entry in call.call_args_list], ["answerCallbackQuery", "editMessageText"])
+        self.assertIn("операций: 3", call.call_args.kwargs["text"])
+
+    def test_panel_dashboard_sends_link_to_same_chat(self):
+        self.send("/need N-01 marketplace 2 Пеналы")
+        self.send("/event N-01 accepted 2")
+        query = {"id": "q3", "message_id": 56, "from": {"id": 101},
+                 "chat": {"id": 101, "type": "private"}, "data": "aid1:dash"}
+        with patch.object(self.telegram, "call") as call:
+            self.bot.handle({"widget_query": query})
+        self.assertEqual([entry.args[0] for entry in call.call_args_list], ["answerWidgetQuery", "sendMessage"])
+        snapshot = self.store.for_chat(101)
+        button = call.call_args.kwargs["reply_markup"]["inline_keyboard"][0][0]
+        self.assertEqual(urlsplit(button["url"]).fragment, f"view={snapshot.key}")
+        self.assertEqual(snapshot.records[0]["position_id"], "N-01")
 
 
 if __name__ == "__main__":

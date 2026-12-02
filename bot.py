@@ -10,12 +10,14 @@ from urllib.parse import quote, urlsplit
 from urllib.request import Request, urlopen
 
 from data import CHANNELS, MAX_FILE_BYTES, aggregate, display_amount, display_date, parse_csv, select_records
+from panel import PERIODS, BotPanel
 from snapshots import EXAMPLE_CSV, SnapshotStore
 from workflow import EVENT_NAMES, STEPS, AidJournal
 
 
 HELP = (
     "Вместе в школу\n\n"
+    "/panel — интерактивная панель. /menu — обычные кнопки.\n\n"
     "/need N-01 personal 3 Рюкзаки — зарегистрировать потребность.\n"
     "/position N-01 — проверить статус и формат следующей команды.\n"
     "/event N-01 accepted 3 — отметить выполненный этап.\n"
@@ -29,7 +31,6 @@ HELP = (
     "/clear — удалить набор и закрыть доступ по ссылке. Рабочий журнал сохраняется."
 )
 NO_SNAPSHOT = "Активного набора нет. Отправьте CSV или выполните /demo."
-PERIODS = {"all": "all", "30": 30, "90": 90, "365": 365}
 JOURNAL_COMMANDS = {"/need", "/event", "/position", "/positions", "/cancel", "/publish"}
 
 
@@ -100,6 +101,7 @@ class SchoolBot:
         self.allowed_chat_ids = allowed_chat_ids
         self.dashboard_url = dashboard_url
         self.local_url = urlsplit(dashboard_url).hostname in {"localhost", "127.0.0.1", "::1"}
+        self.panel = BotPanel(telegram, store, self.journal, allowed_chat_ids, self.send)
 
     def send(self, chat_id, text, key=None):
         params = {"chat_id": chat_id, "text": text, "link_preview_options": {"is_disabled": True}}
@@ -195,6 +197,10 @@ class SchoolBot:
             self.send(chat_id, str(error))
 
     def handle(self, update):
+        for field in ("widget_query", "callback_query"):
+            if field in update:
+                self.panel.handle(update[field], native=field == "widget_query")
+                return
         message = update.get("message", {})
         chat = message.get("chat", {})
         if chat.get("type") != "private":
@@ -209,6 +215,15 @@ class SchoolBot:
             return
         if "document" in message:
             self.receive_document(chat_id, message["document"])
+        elif command in {"/start", "/panel"}:
+            try:
+                self.panel.send_widget(chat_id)
+            except TelegramError as error:
+                if error.code not in {400, 404, 501}:
+                    raise
+                self.panel.send_menu(chat_id)
+        elif command == "/menu":
+            self.panel.send_menu(chat_id)
         elif command in JOURNAL_COMMANDS:
             head = text.split(maxsplit=1)
             try:
@@ -242,7 +257,7 @@ class SchoolBot:
         while True:
             try:
                 updates = self.telegram.call("getUpdates", offset=offset, timeout=25,
-                                             allowed_updates=["message"])
+                                             allowed_updates=["message", "widget_query", "callback_query"])
                 for update in updates:
                     try:
                         self.handle(update)
