@@ -14,4 +14,4 @@ python -m venv .venv
 
 Разработчик с правом записи сохраняет свои изменения локальным коммитом и отправляет их в рабочую ветку командой `git push origin codex/telegram-bot`.
 
-Главная страница проекта и остальные материалы для показа расположены в [документации репозитория](Home.md). Их можно перенести во вкладку Wiki по [инструкции GitHub](https://docs.github.com/en/communities/documenting-your-project-with-wikis/about-wikis).
+[Wiki проекта доступна в WEEEK](https://app.weeek.net/s/vmeste-v-shkolu-document-ODg3NjQxfGEzNDBhMGEwLTU1MzctNGZkNC1hZGRmLTE5MDhiMWI0MzIyOA==). Ссылки на неё и [актуальную BPMN-схему](../bpmn.png) собраны в разделе «Материалы РГР» в README на GitHub.

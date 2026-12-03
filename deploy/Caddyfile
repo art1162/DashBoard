@@ -1,0 +1,21 @@
+{$SCHOOL_DOMAIN} {
+	encode gzip
+
+	@site path /telegram-site /portal/* /api/*
+	handle @site {
+		reverse_proxy portal:8061
+	}
+
+	@dashboard path /telegram /telegram/ /assets/* /_dash-* /_dash-component-suites/* /_favicon.ico
+	handle @dashboard {
+		reverse_proxy dashboard:8051
+	}
+
+	handle / {
+		redir /telegram-site 302
+	}
+
+	handle {
+		respond 404
+	}
+}

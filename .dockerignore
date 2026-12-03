@@ -1,0 +1,13 @@
+**
+!requirements.txt
+!*.py
+!assets/
+!assets/**
+!data/
+!data/**
+!portal/
+!portal/**
+!widgets/
+!widgets/**
+!deploy/
+!deploy/serve.py

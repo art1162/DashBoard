@@ -1,0 +1,72 @@
+name: together-for-school
+
+x-python-service: &python-service
+  image: together-for-school:local
+  build: .
+  init: true
+  restart: unless-stopped
+
+x-telegram-environment: &telegram-environment
+  BOT_ALLOWED_CHAT_IDS: "${BOT_ALLOWED_CHAT_IDS:?Set BOT_ALLOWED_CHAT_IDS in .env}"
+  TELEGRAM_BOT_TOKEN: "${TELEGRAM_BOT_TOKEN:?Set TELEGRAM_BOT_TOKEN in .env}"
+
+services:
+  bot:
+    <<: *python-service
+    command: ["python", "bot.py"]
+    environment:
+      <<: *telegram-environment
+      TELEGRAM_SITE_URL: "https://${SCHOOL_DOMAIN:?Set SCHOOL_DOMAIN in .env}/telegram-site"
+      TELEGRAM_MINI_APP_URL: "https://${SCHOOL_DOMAIN:?Set SCHOOL_DOMAIN in .env}/telegram"
+    volumes:
+      - journal:/app/instance
+    depends_on:
+      portal:
+        condition: service_healthy
+      dashboard:
+        condition: service_healthy
+
+  portal:
+    <<: *python-service
+    command: ["python", "-m", "deploy.serve", "portal"]
+    environment:
+      <<: *telegram-environment
+      SCHOOL_DOMAIN: "${SCHOOL_DOMAIN:?Set SCHOOL_DOMAIN in .env}"
+    volumes:
+      - portal-demo:/app/instance
+    healthcheck:
+      test: ["CMD", "python", "-m", "deploy.serve", "check-portal"]
+      interval: 20s
+      timeout: 5s
+      retries: 5
+
+  dashboard:
+    <<: *python-service
+    command: ["python", "-m", "deploy.serve", "dashboard"]
+    environment: *telegram-environment
+    volumes:
+      - journal:/app/instance
+    healthcheck:
+      test: ["CMD", "python", "-m", "deploy.serve", "check-dashboard"]
+      interval: 20s
+      timeout: 5s
+      retries: 5
+
+  https:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    environment:
+      SCHOOL_DOMAIN: "${SCHOOL_DOMAIN:?Set SCHOOL_DOMAIN in .env}"
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - certificates:/data
+      - caddy-config:/config
+
+volumes:
+  journal:
+  portal-demo:
+  certificates:
+  caddy-config:
