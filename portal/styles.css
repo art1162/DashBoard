@@ -341,34 +341,6 @@ main {
   user-select: none;
 }
 
-.motion-toggle {
-  display: grid;
-  place-items: center;
-  position: absolute;
-  z-index: 3;
-  right: 3%;
-  bottom: 8%;
-  width: 44px;
-  height: 44px;
-  border-radius: 50%;
-  color: var(--brand);
-  background: #fbf4ffc7;
-  border: 1px solid #fff;
-  box-shadow: 0 6px 15px #4d1c741b;
-}
-
-.motion-toggle:hover {
-  background: white;
-}
-
-.motion-paused .hero-object img {
-  animation-play-state: paused;
-}
-
-.motion-paused .hero-object {
-  transform: none;
-}
-
 .glass {
   background: linear-gradient(145deg,rgba(255,255,255,.83),rgba(255,255,255,.33));
   border: 1px solid var(--rim);
@@ -1183,10 +1155,6 @@ main {
     width: 100%;
     max-width: 425px;
   }
-  .motion-toggle {
-    right: 2%;
-    bottom: 5%;
-  }
   .section-head {
     margin-bottom: 12px;
     align-items: center;
@@ -1613,6 +1581,14 @@ main {
 }
 
 @media(max-width:620px) {
+  .nav {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+  .nav a {
+    text-align: center;
+    white-space: normal;
+  }
   .footer a:last-child {
     grid-column: 1/-1;
     min-height: 44px;
@@ -1638,14 +1614,50 @@ main {
   .nav-cta {
     font-size: .82rem;
   }
-  .nav {
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
   .nav a {
     font-size: .78rem;
     padding-inline: 4px;
-    text-align: center;
-    white-space: normal;
   }
+}
+
+.auth-view {
+  width: min(100%, 520px);
+  margin-inline: auto;
+}
+
+.auth-view .field + .demo-small {
+  margin-top: -10px;
+}
+
+.account-login {
+  overflow-wrap: anywhere;
+}
+
+.account-history {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.account-history-item {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 18px;
+  padding-block: 14px;
+  border-top: 1px solid var(--stroke);
+}
+
+.account-history-item h3 {
+  font-size: 1.05rem;
+  font-weight: 900;
+}
+
+.account-history-item p {
+  font-size: .9rem;
+}
+
+[data-buy] img {
+  filter: brightness(0) invert(1);
 }

@@ -13,8 +13,6 @@ const glyphs = {
   bag:'<path d="M5 7h14l1 14H4L5 7Zm4 2V6a3 3 0 1 1 6 0v3"/>',
   wallet:'<rect x="3" y="6" width="18" height="13" rx="3"/><path d="M21 10h-5a2.5 2.5 0 0 0 0 5h5M5 6l9-4 2 4"/>',
   photo:'<rect x="3" y="5" width="18" height="14" rx="3"/><circle cx="9" cy="10" r="1"/><path d="m4 17 4-4 3 2 4-5 6 7"/>',
-  pause:'<path d="M9 6v12m6-12v12"/>',
-  play:'<path d="m8 5 11 7-11 7Z"/>',
 };
 const media=Object.fromEntries(['hero','pack','uniform','stationery'].map(key=>[key,`/portal/assets/${key}.png`]));
 const icon=name=>`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${glyphs[name]}</svg>`;
@@ -28,7 +26,14 @@ const designIcon=(name,size=18)=>`<img src="/portal/assets/${name}.svg" width="$
 const image=(art,label='')=>`<img src="${media[art]}" alt="${label}" width="760" height="760" decoding="async">`;
 const main=document.querySelector('main');
 const reducedMotion=window.matchMedia('(prefers-reduced-motion: reduce)');
-const state={paused:reducedMotion.matches};
+const accountLink=document.querySelector('[data-account-link]');
+let currentUser=null;
+
+function showAccountLink(user) {
+  currentUser=user;
+  accountLink.href=url(user?'account':'login');
+  accountLink.textContent=user?'Личный кабинет':'Войти';
+}
 
 async function api(route, method='GET', data) {
   const options={method};
@@ -41,7 +46,7 @@ async function api(route, method='GET', data) {
   try { reply=await fetch(`/api/${route}`,options); } catch { throw new Error('Сайт потерял связь с сервером. Повторите попытку.'); }
   let result;
   try { result=await reply.json(); } catch { throw new Error('Сервер не ответил. Повторите попытку.'); }
-  if(!reply.ok) throw new Error(result.error||'Действие не удалось.');
+  if(!reply.ok) throw Object.assign(new Error(result.error||'Действие не удалось.'),{status:reply.status});
   return result;
 }
 
@@ -60,7 +65,6 @@ function home() {
     </div>
     <div class="hero-art reveal two"><img class="figma-lens" src="/portal/assets/lens.svg" alt="" aria-hidden="true">
       <div class="hero-object">${image('hero','Фиолетовый стеклянный рюкзак, линейка и карандаш')}</div>
-      <button class="motion-toggle" type="button" aria-label="Приостановить анимацию" title="Приостановить анимацию" aria-pressed="false">${icon('pause')}</button>
     </div></section>
     <section aria-labelledby="home-cases"><div class="section-head"><h2 id="home-cases">Кому нужна помощь</h2><a class="all-link" href="${url('catalog')}">Весь каталог</a></div>
       <div class="cards">${people.slice(0,3).map(card).join('')}</div>
@@ -104,7 +108,7 @@ function profile(p) {
     <div class="need"><div><strong>${esc(p.item)}</strong><p>${esc(p.need)}</p></div><span>${money(p.total)}</span></div>
     <div class="actions">${button('Помочь',url('methods',p.id))}</div></section>${art(p)}</div>`,{...back('catalog'),detail:[p.city,p.school].filter(Boolean).join(' · ')});
 }
-const methodsInfo={drop:['Передать вещь','Пункт сбора или посылка.','box'],market:['Купить онлайн','Доставка на склад фонда.','bag'],payment:['Внести по СБП','Любая сумма в пределах сбора.','wallet']};
+const methodsInfo={drop:['Передать вещь','Пункт сбора или посылка.','box'],market:['Купить онлайн','Поиск нужной вещи на маркетплейсе.','bag'],payment:['Внести по СБП','Любая сумма в пределах сбора.','wallet']};
 function methods(p) {
   const cards=Object.entries(methodsInfo).map(([key,[title,desc,ico]])=>`<article class="method glass">${smallIcon(ico)}<h2>${title}</h2><p>${desc}</p>${button('Выбрать',url(key,p.id),'secondary')}</article>`).join('');
   return wrap('Как хотите помочь?',`<div class="methods">${cards}</div>`,{...back('profile',p.id),detail:`${p.name} · ${p.item}`});
@@ -143,12 +147,69 @@ function bank(p) {
     </form>
   </section>`;
 }
-function goods(p,market=false) {
-  const type=market?'market':'drop';
-  const options=market?['Ozon','Wildberries']:['Принесу в пункт сбора','Отправлю посылкой'];
-  return wrap(market?'Купить онлайн':'Передать вещь',`<div class="split"><form class="panel glass" data-form="${type}" data-person="${p.id}">
-      <h2>${esc(p.item)}</h2><label class="field">${market?'Маркетплейс':'Способ передачи'}<select name="method" class="select">${options.map(i=>option(i)).join('')}</select></label>
-      <p class="demo-small">${market?'Учебная заявка без покупки на маркетплейсе.':'Учебная заявка в пункт приёма.'}</p><div class="actions">${submit(market?'Сохранить заявку':'Запланировать передачу')}</div></form>${art(p)}</div>`,back('methods',p.id));
+function goods(p) {
+  const options=['Принесу в пункт сбора','Отправлю посылкой'];
+  return wrap('Передать вещь',`<div class="split"><form class="panel glass" data-form="drop" data-person="${p.id}">
+      <h2>${esc(p.item)}</h2><label class="field">Способ передачи<select name="method" class="select">${options.map(i=>option(i)).join('')}</select></label>
+      <p class="demo-small">Учебная заявка в пункт приёма.</p><div class="actions">${submit('Запланировать передачу')}</div></form>${art(p)}</div>`,back('methods',p.id));
+}
+
+const marketplaces={
+  Ozon:{search:'https://www.ozon.ru/search/',query:'text'},
+  Wildberries:{search:'https://www.wildberries.ru/catalog/0/search.aspx',query:'search'},
+};
+const marketplaceProducts={
+  sasha:{
+    Ozon:'https://www.ozon.ru/product/ryukzak-shkolnyy-dlya-malchika-1-klass-portfel-ortopedicheskiy-ranets-v-shkolu-s-brelokom-4116407285/',
+    Wildberries:'https://www.wildberries.ru/catalog/74057378/detail.aspx',
+  },
+  lesha:{Ozon:'https://www.ozon.ru/product/mega-nabor-dlya-risovaniya-1960081328/'},
+};
+function marketplaceUrl(person,market) {
+  const listing=marketplaceProducts[person.id]?.[market];
+  if(listing) return listing;
+  const platform=marketplaces[market];
+  const search=new URL(platform.search);
+  const query=person.item===person.need?person.item:`${person.item} ${person.need}`;
+  search.searchParams.set(platform.query,query);
+  return search.href;
+}
+
+function market(person) {
+  const choices=Object.keys(marketplaces);
+  return wrap('Купить онлайн',`<div class="split"><section class="panel glass" data-market-person="${person.id}">
+      <h2>${esc(person.item)}</h2><p>${esc(person.need)}</p>
+      <div class="field"><label for="marketplace">Маркетплейс</label><select class="select" id="marketplace">
+        ${choices.map(choice=>option(choice)).join('')}</select></div>
+      <div class="actions"><a class="button primary" href="${esc(marketplaceUrl(person,choices[0]))}" target="_blank"
+        rel="noopener noreferrer" data-buy aria-describedby="marketplace-note">Купить ${designIcon('arrow')}</a></div>
+      <p id="marketplace-note" class="demo-small">Маркетплейс откроется в новой вкладке.</p>
+    </section>${art(person)}</div>`,back('methods',person.id));
+}
+
+function authForm(register=false,detail) {
+  const title=register?'Регистрация':'Вход';
+  const submitLabel=register?'Создать аккаунт':'Войти';
+  return `<div class="auth-view">${wrap(title,`<form class="panel glass" data-form="${register?'register':'login'}">
+    <label class="field">Логин<input name="login" autocomplete="username" minlength="3" maxlength="30" autocapitalize="none" spellcheck="false" required></label>
+    ${register?'<p class="demo-small">От 3 до 30 символов. Подойдут буквы, цифры, точка, дефис и подчёркивание.</p>':''}
+    <label class="field">Пароль<input name="password" type="password" autocomplete="${register?'new-password':'current-password'}" minlength="${register?10:1}" maxlength="128" required></label>
+    ${register?`<p class="demo-small">От 10 символов.</p>
+      <label class="field">Повторите пароль<input name="confirmation" type="password" autocomplete="new-password" minlength="10" maxlength="128" required></label>`:''}
+    <div class="actions">${submit(submitLabel)}${button(register?'У меня есть аккаунт':'Зарегистрироваться',url(register?'login':'register'),'secondary')}</div>
+  </form>`,{detail})}</div>`;
+}
+
+function account(data) {
+  const activity=data.history.map(receipt=>`<li class="account-history-item">
+    <div><h3>${esc(receipt.item)}</h3><p>${esc(data.stages[receipt.stage])}${receipt.kind==='bank'?` · ${money(receipt.amount)}`:''}</p></div>
+    ${receipt.kind==='bank'?button('Статус оплаты',url('payment-status',receipt.code),'secondary'):button('Открыть отчёт',url('report',receipt.code),'secondary')}
+  </li>`).join('');
+  return wrap('Личный кабинет',`<div class="split"><section class="panel glass">
+      <h2>История помощи</h2>${activity?`<ul class="account-history">${activity}</ul>`:'<p>Здесь появятся учебные взносы и передачи, оформленные после входа.</p>'}
+      <div class="actions">${button('Выбрать анкету',url('catalog'))}</div></section>
+    <form class="panel glass" data-form="logout"><div><p>Логин</p><h2 class="account-login">${esc(data.user.login)}</h2></div>
+    <div class="actions"><button type="submit" class="button secondary">Выйти</button></div></form></div>`);
 }
 
 const receiptCode=/^[A-F0-9]{16}$/i;
@@ -240,11 +301,24 @@ function handling({deliveries,stages}) {
     </form>`).join('')||'<p class="panel glass">Пока передач нет.</p>'}</div>`,back('staff'));
 }
 
-const pages={home,catalog,profile,methods,payment,bank,drop:p=>goods(p),market:p=>goods(p,true),family,application,upload};
+const pages={home,catalog,profile,methods,payment,bank,drop:goods,market,family,application,upload};
 const personPages=new Set(['profile','methods','payment','bank','drop','market']);
 const familyPages=new Set(['family','application','application-done','upload','upload-done']);
+const accountPages=new Set(['login','register','account']);
 
 async function route(page,id) {
+  if(page==='account'||(currentUser&&accountPages.has(page))) {
+    try {
+      const data=await api('account');
+      showAccountLink(data.user);
+      return account(data);
+    } catch(error) {
+      if(error.status!==401) throw error;
+      showAccountLink(null);
+      return authForm(false,'Войдите, чтобы открыть личный кабинет.');
+    }
+  }
+  if(page==='login'||page==='register') return authForm(page==='register');
   if(personPages.has(page)) {
     const person=people.find(p=>p.id===id);
     if(!person) throw new Error('Анкета не найдена.');
@@ -273,19 +347,9 @@ async function route(page,id) {
   }
   return home();
 }
-function updateMotion() {
-  main.classList.toggle('motion-paused',state.paused);
-  const toggle=main.querySelector('.motion-toggle');
-  if(!toggle)return;
-  toggle.hidden=reducedMotion.matches;
-  const label=state.paused?'Возобновить анимацию':'Приостановить анимацию';
-  toggle.innerHTML=icon(state.paused?'play':'pause');
-  toggle.setAttribute('aria-pressed',String(state.paused));
-  toggle.setAttribute('aria-label',label);
-  toggle.title=label;
-}
 let renderVersion=0;
 let refreshCatalog=true;
+const initialAccount=api('auth/session').then(({user})=>showAccountLink(user),()=>null);
 async function render(moveFocus=false) {
   const version=++renderVersion;
   const [page='home',id]=location.hash.replace(/^#\/?/,'').split('/');
@@ -293,7 +357,7 @@ async function render(moveFocus=false) {
   main.setAttribute('aria-busy','true');
   try {
     if(refreshCatalog) {
-      people=await api('cases');
+      [people]=await Promise.all([api('cases'),initialAccount]);
       refreshCatalog=false;
     }
     content=await route(page,id);
@@ -307,14 +371,13 @@ async function render(moveFocus=false) {
   main.innerHTML=content;
   document.body.classList.toggle('checkout-active',Boolean(main.querySelector('.checkout')));
   main.removeAttribute('aria-busy');
-  const nav=familyPages.has(page)?'family':page;
+  const nav=familyPages.has(page)?'family':accountPages.has(page)?'account':page;
   for(const a of document.querySelectorAll('[data-nav]')) {
     if(a.dataset.nav===nav)a.setAttribute('aria-current','page');
     else a.removeAttribute('aria-current');
   }
   const filters=document.getElementById('filters');
   if(filters)filterCatalog(filters);
-  updateMotion();
   if(moveFocus){
     window.scrollTo({top:0,behavior:'instant'});
     main.focus({preventScroll:true});
@@ -332,11 +395,14 @@ main.addEventListener('click',event=>{
     form.elements.amount.value=amount.dataset.amount;
     for(const button of form.querySelectorAll('[data-amount]'))button.setAttribute('aria-pressed',String(button===amount));
   }
-  const toggle=event.target.closest('.motion-toggle');
-  if(toggle){state.paused=!state.paused;updateMotion();}
 });
 main.addEventListener('change',event=>{
   if(event.target.form?.id==='filters')filterCatalog(event.target.form);
+  if(event.target.id==='marketplace') {
+    const section=event.target.closest('[data-market-person]');
+    const person=people.find(item=>item.id===section.dataset.marketPerson);
+    section.querySelector('[data-buy]').href=marketplaceUrl(person,event.target.value);
+  }
 });
 main.addEventListener('reset',event=>{
   if(event.target.id==='filters')requestAnimationFrame(()=>filterCatalog(event.target));
@@ -359,11 +425,16 @@ main.addEventListener('submit',async event=>{
   control.disabled=true;
   try {
     let target;
-    if(type==='payment') {
+    if(['register','login','logout'].includes(type)) {
+      if(type==='register'&&fields.password!==fields.confirmation) throw new Error('Введённые пароли не совпадают.');
+      const {user}=await api(`auth/${type}`,'POST',type==='logout'?{}:{login:fields.login,password:fields.password});
+      showAccountLink(user);
+      target=url(user?'account':'login');
+    } else if(type==='payment') {
       history.pushState({payment:{id:caseId,amount:Number(fields.amount),requestId:crypto.randomUUID()}},'',url('bank',caseId));
       render(true);
       return;
-    } else if(['bank','drop','market'].includes(type)) {
+    } else if(['bank','drop'].includes(type)) {
       if(!fields.request_id) {
         const signature=JSON.stringify(fields);
         if(form.dataset.signature!==signature) {
@@ -409,7 +480,7 @@ main.addEventListener('submit',async event=>{
   }
 });
 main.addEventListener('pointermove',event=>{
-  if(event.pointerType!=='mouse'||state.paused||reducedMotion.matches)return;
+  if(event.pointerType!=='mouse'||reducedMotion.matches)return;
   const area=event.target.closest('.hero-art,.card');
   if(!area)return;
   const bounds=area.getBoundingClientRect();
@@ -431,5 +502,4 @@ main.addEventListener('pointerout',event=>{
 });
 document.querySelector('.skip').addEventListener('click',event=>{event.preventDefault();main.focus();});
 window.addEventListener('hashchange',()=>render(true));
-reducedMotion.addEventListener('change',event=>{state.paused=event.matches;updateMotion();});
 render();
