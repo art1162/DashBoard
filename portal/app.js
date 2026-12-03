@@ -28,7 +28,7 @@ const designIcon=(name,size=18)=>`<img src="/portal/assets/${name}.svg" width="$
 const image=(art,label='')=>`<img src="${media[art]}" alt="${label}" width="760" height="760" decoding="async">`;
 const main=document.querySelector('main');
 const reducedMotion=window.matchMedia('(prefers-reduced-motion: reduce)');
-const state={payment:null,paused:reducedMotion.matches};
+const state={paused:reducedMotion.matches};
 
 async function api(route, method='GET', data) {
   const options={method};
@@ -122,11 +122,26 @@ function payment(p) {
     <p class="demo-small">Учебный взнос. Деньги не списываются.</p><div class="actions">${submit('Продолжить')}</div></form>${summary(p)}</div>`,back('methods',p.id));
 }
 function bank(p) {
-  const payment=state.payment;
+  const payment=history.state?.payment;
   if(payment?.id!==p.id) return wrap('Сумма учебного взноса',button('Выбрать сумму',url('payment',p.id)),back('methods',p.id));
-  return wrap('Учебная оплата по СБП',`<div class="split"><form class="panel glass" data-form="bank" data-person="${p.id}">
-    <span class="pill">Демонстрационный платёж</span><h2>${money(payment.amount)}</h2><p>${esc(p.item)}</p>
-    <input type="hidden" name="amount" value="${payment.amount}"><div class="actions">${submit('Подтвердить демооплату')}</div></form>${summary(p)}</div>`,{back:url('payment',p.id),backText:'Изменить сумму'});
+  return `<section class="checkout" aria-labelledby="checkout-title">
+    <a class="back checkout-back" href="${url('payment',p.id)}">${icon('back')}Изменить сумму</a>
+    <form class="checkout-form" data-form="bank" data-person="${p.id}">
+      <div class="checkout-copy">
+        <p class="checkout-label">Учебный взнос · ${money(payment.amount)}</p>
+        <h1 id="checkout-title">Для<br class="checkout-break"> оплаты</h1>
+        <p id="checkout-instructions">Нажмите на QR-код, чтобы подтвердить учебный взнос и открыть его статус.</p>
+        <p class="checkout-note">При сканировании откроется GitHub.</p>
+      </div>
+      <input type="hidden" name="amount" value="${payment.amount}">
+      <input type="hidden" name="request_id" value="${payment.requestId}">
+      <div class="actions checkout-code">
+        <button class="checkout-qr" type="submit" aria-label="Подтвердить учебный взнос и открыть статус" aria-describedby="checkout-instructions">
+          <img src="/portal/assets/payment-qr.png" width="888" height="888" alt="">
+        </button>
+      </div>
+    </form>
+  </section>`;
 }
 function goods(p,market=false) {
   const type=market?'market':'drop';
@@ -140,12 +155,25 @@ const receiptCode=/^[A-F0-9]{16}$/i;
 const applicationCode=/^(?:DEMO-024|F-[A-F0-9]{10})$/i;
 const codeLabel=code=>`<p class="notice">Код заявки <strong>${esc(code)}</strong></p>`;
 function done(r) {
+  if(r.kind==='bank') return paymentStatus(r);
   const p=people.find(person=>person.id===r.case_id);
-  const title=r.kind==='bank'?`Взнос ${money(r.amount)} учтён`:r.kind==='market'?'Учебный заказ сохранён':'Передача запланирована';
+  const title=r.kind==='market'?'Учебный заказ сохранён':'Передача запланирована';
   return wrap(title,`<div class="split"><section class="panel glass"><div class="success-icon">${icon('check')}</div>
     <h2>${esc(r.item)}</h2><p>${esc(r.method)}</p>${codeLabel(r.code)}<p>Сохраните код, чтобы отслеживать передачу.</p>
     <div class="actions">${button('Открыть отчёт',url('report',r.code))}${button('К каталогу',url('catalog'),'secondary')}</div>
     </section>${p?art(p):''}</div>`);
+}
+function paymentStatus(receipt) {
+  return `<section class="checkout" aria-labelledby="status-title">
+    <div class="checkout-status panel glass">
+      <div class="success-icon">${icon('check')}</div>
+      <h1 id="status-title">Статус оплаты</h1>
+      <p class="checkout-result">Учебный взнос ${money(receipt.amount)} учтён</p>
+      <p>${esc(receipt.item)}</p>
+      ${codeLabel(receipt.code)}
+      <div class="actions">${button('Открыть отчёт',url('report',receipt.code))}${button('К каталогу',url('catalog'),'secondary')}</div>
+    </div>
+  </section>`;
 }
 function report(r) {
   const lookup=`<form class="panel glass" data-form="lookup"><label class="field">Код заявки
@@ -214,7 +242,6 @@ function handling({deliveries,stages}) {
 
 const pages={home,catalog,profile,methods,payment,bank,drop:p=>goods(p),market:p=>goods(p,true),family,application,upload};
 const personPages=new Set(['profile','methods','payment','bank','drop','market']);
-const catalogPages=new Set(['catalog',...personPages]);
 const familyPages=new Set(['family','application','application-done','upload','upload-done']);
 
 async function route(page,id) {
@@ -225,10 +252,14 @@ async function route(page,id) {
   }
   if(Object.hasOwn(pages,page)) return pages[page]();
   if(page==='report'&&!id) return report();
-  if(['done','report','upload-done'].includes(page)) {
+  if(['done','payment-status','report','upload-done'].includes(page)) {
     if(!receiptCode.test(id||'')) throw new Error('Проверьте код заявки.');
     const data=await api(`reports/${id}`);
     if(page==='done') return done(data);
+    if(page==='payment-status') {
+      if(data.kind!=='bank') throw new Error('Для этой заявки нет учебного взноса.');
+      return paymentStatus(data);
+    }
     if(page==='upload-done'&&data.has_photo) return uploadDone(data.code);
     return report(data);
   }
@@ -267,15 +298,16 @@ async function render(moveFocus=false) {
     }
     content=await route(page,id);
   } catch(error) {
-    const fallback=page==='report'||page==='done'?'report':'catalog';
+    const fallback=['report','done','payment-status'].includes(page)?'report':'catalog';
     content=wrap('Не удалось открыть страницу',`<section class="panel glass"><p role="alert">${esc(error.message)}</p>
       <div class="actions">${button(fallback==='report'?'Ввести код':'К каталогу',url(fallback))}
       <button class="button secondary" type="button" data-retry>Повторить</button></div></section>`);
   }
   if(version!==renderVersion) return;
   main.innerHTML=content;
+  document.body.classList.toggle('checkout-active',Boolean(main.querySelector('.checkout')));
   main.removeAttribute('aria-busy');
-  const nav=catalogPages.has(page)?'catalog':familyPages.has(page)?'family':page;
+  const nav=familyPages.has(page)?'family':page;
   for(const a of document.querySelectorAll('[data-nav]')) {
     if(a.dataset.nav===nav)a.setAttribute('aria-current','page');
     else a.removeAttribute('aria-current');
@@ -328,19 +360,22 @@ main.addEventListener('submit',async event=>{
   try {
     let target;
     if(type==='payment') {
-      state.payment={id:caseId,amount:Number(fields.amount)};
-      target=url('bank',caseId);
+      history.pushState({payment:{id:caseId,amount:Number(fields.amount),requestId:crypto.randomUUID()}},'',url('bank',caseId));
+      render(true);
+      return;
     } else if(['bank','drop','market'].includes(type)) {
-      const signature=JSON.stringify(fields);
-      if(form.dataset.signature!==signature) {
-        form.dataset.signature=signature;
-        form.dataset.requestId=crypto.randomUUID();
+      if(!fields.request_id) {
+        const signature=JSON.stringify(fields);
+        if(form.dataset.signature!==signature) {
+          form.dataset.signature=signature;
+          form.dataset.requestId=crypto.randomUUID();
+        }
       }
       const result=await api('contributions','POST',{
-        kind:type,case_id:caseId,request_id:form.dataset.requestId,amount:Number(fields.amount),method:fields.method,
+        kind:type,case_id:caseId,request_id:fields.request_id||form.dataset.requestId,amount:Number(fields.amount),method:fields.method,
       });
       refreshCatalog=true;
-      target=url('done',result.receipt);
+      target=url(type==='bank'?'payment-status':'done',result.receipt);
     } else if(type==='lookup') {
       const code=fields.code.trim().toUpperCase();
       if(!receiptCode.test(code)) throw new Error('Введите 16 символов кода из подтверждения заявки.');
