@@ -1,6 +1,7 @@
 import os
 import re
 import sqlite3
+import hmac
 from contextlib import contextmanager
 from hashlib import sha256
 from pathlib import Path
@@ -8,14 +9,17 @@ from secrets import compare_digest, token_urlsafe
 from time import time
 from uuid import uuid4
 
-from flask import Flask, Response, abort, jsonify, request
+from flask import Flask, Response, abort, g, jsonify, request
+from itsdangerous import BadSignature, URLSafeTimedSerializer
 from werkzeug.security import check_password_hash, generate_password_hash
 
+from miniapp import INIT_DATA_TTL, SITE_APP_PATH, authorized_user, signing_key
 
 ROOT = Path(__file__).resolve().parent
 MAX_PHOTO = 4 * 1024 * 1024
 SESSION_COOKIE = "school_portal_session"
 DEMO_COOKIE = "school_portal_demo"
+TELEGRAM_COOKIE = "school_portal_telegram"
 SESSION_SECONDS = 7 * 24 * 60 * 60
 LOGIN_PATTERN = re.compile(r"[a-zа-яё0-9._-]{3,30}")
 ROLES = ("donor", "recipient")
@@ -69,11 +73,22 @@ CREATE TABLE IF NOT EXISTS demo_accounts (
 """
 
 
-def create_portal(database=None):
-    database = Path(database or os.environ.get("SCHOOL_PORTAL_DB") or ROOT / "instance" / "portal.sqlite3")
+def create_portal(database=None, *, telegram_host=None, telegram_key=None, telegram_users=()):
+    telegram_mode = telegram_host is not None
+    if telegram_mode and (not telegram_key or len(telegram_key) != 32 or not telegram_users):
+        raise ValueError("Для сайта в Telegram нужен ключ и список разрешённых чатов.")
+    if telegram_mode:
+        database = ROOT / "instance" / "telegram-portal-demo.sqlite3" if database is None else Path(database)
+        local_database = Path(os.environ.get("SCHOOL_PORTAL_DB") or ROOT / "instance" / "portal.sqlite3")
+        if database.resolve() == local_database.resolve():
+            raise ValueError("Для сайта в Telegram требуется отдельная учебная база.")
+    else:
+        database = Path(database or os.environ.get("SCHOOL_PORTAL_DB") or ROOT / "instance" / "portal.sqlite3")
     database.parent.mkdir(parents=True, exist_ok=True)
     app = Flask(__name__, static_folder=str(ROOT / "portal"), static_url_path="/portal")
-    app.config.update(MAX_CONTENT_LENGTH=MAX_PHOTO + 64 * 1024, TRUSTED_HOSTS=["127.0.0.1", "localhost"])
+    hosts = [telegram_host] if telegram_mode else ["127.0.0.1", "localhost"]
+    app.config.update(MAX_CONTENT_LENGTH=MAX_PHOTO + 64 * 1024, TRUSTED_HOSTS=hosts)
+    telegram_sessions = URLSafeTimedSerializer(telegram_key, salt="school-portal-launch") if telegram_mode else None
     unused_password_hash = generate_password_hash(token_urlsafe())
     operator_token = os.environ.get("SCHOOL_PORTAL_OPERATOR_TOKEN", "")
 
@@ -109,12 +124,17 @@ def create_portal(database=None):
         if re.fullmatch(r"[a-zA-Z0-9_-]{43}", token):
             return sha256(token.encode("ascii")).hexdigest()
 
+    def cookie_options():
+        return {"httponly": True, "samesite": "None" if telegram_mode else "Lax",
+                "secure": request.is_secure or telegram_mode, "partitioned": telegram_mode}
+
     def current_account(db):
         digest = cookie_hash(SESSION_COOKIE)
         if digest is not None:
             return db.execute("""SELECT a.id, a.login, a.role, d.scope_hash FROM account_sessions s
                                  JOIN accounts a ON a.id=s.user_id LEFT JOIN demo_accounts d ON d.user_id=a.id
-                                 WHERE s.token_hash=? AND s.expires>?""", (digest, int(time()))).fetchone()
+                                 WHERE s.token_hash=? AND s.expires>? AND (?=0 OR d.scope_hash=?)""",
+                              (digest, int(time()), telegram_mode, g.get("telegram_scope"))).fetchone()
 
     def public_user(user):
         if user is not None:
@@ -128,8 +148,7 @@ def create_portal(database=None):
         db.execute("INSERT INTO account_sessions VALUES (?, ?, ?)",
                    (sha256(token.encode("ascii")).hexdigest(), user["id"], now + SESSION_SECONDS))
         response = jsonify(user=public_user(user))
-        response.set_cookie(SESSION_COOKIE, token, max_age=SESSION_SECONDS, httponly=True,
-                            samesite="Lax", secure=request.is_secure)
+        response.set_cookie(SESSION_COOKIE, token, max_age=SESSION_SECONDS, **cookie_options())
         return response, status
 
     def credentials(data):
@@ -182,7 +201,16 @@ def create_portal(database=None):
         foreign_origin = origin and origin != request.host_url.rstrip("/")
         cross_site = request.headers.get("Sec-Fetch-Site") == "cross-site"
         if request.method == "POST" and (foreign_origin or cross_site):
-            return message("Откройте форму на локальном сайте.", 403)
+            return message("Откройте форму на сайте.", 403)
+        if telegram_mode and request.path.startswith("/api/"):
+            if request.path.startswith("/api/staff") or request.endpoint in {"login_account", "register"}:
+                abort(404, "Раздел недоступен в демоверсии Telegram.")
+            if request.endpoint != "telegram_launch":
+                try:
+                    launch_cookie = request.cookies.get(TELEGRAM_COOKIE, "")
+                    g.telegram_scope = telegram_sessions.loads(launch_cookie, max_age=INIT_DATA_TTL)
+                except BadSignature:
+                    abort(401, "Откройте сайт заново кнопкой в личном чате с ботом.")
         if request.path.startswith("/api/staff"):
             expected = f"Bearer {operator_token}".encode()
             candidate = request.headers.get("Authorization", "").encode()
@@ -206,7 +234,30 @@ def create_portal(database=None):
 
     @app.get("/")
     def home():
+        if telegram_mode:
+            abort(404, "Откройте сайт кнопкой в Telegram.")
         return app.send_static_file("index.html")
+
+    @app.get(SITE_APP_PATH)
+    def telegram_home():
+        if not telegram_mode:
+            abort(404)
+        return app.send_static_file("index.html")
+
+    @app.post("/api/telegram/launch")
+    def telegram_launch():
+        if not telegram_mode:
+            abort(404)
+        try:
+            user = authorized_user(write_data().get("init_data"), telegram_key)
+        except ValueError:
+            return message("Telegram не подтвердил запуск. Откройте сайт из личного чата с ботом.", 401)
+        if user not in telegram_users:
+            return message("Этот чат не входит в список доступа к демоверсии сайта.", 403)
+        scope = hmac.digest(telegram_key, f"school-portal-demo:{user}".encode(), "sha256").hex()
+        response = jsonify(ready=True)
+        response.set_cookie(TELEGRAM_COOKIE, telegram_sessions.dumps(scope), max_age=INIT_DATA_TTL, **cookie_options())
+        return response
 
     @app.get("/api/auth/session")
     def session_status():
@@ -247,7 +298,7 @@ def create_portal(database=None):
         role = write_data().get("role")
         if role not in ROLES:
             return message("Выберите роль демо-аккаунта.", 400)
-        scope = cookie_hash(DEMO_COOKIE)
+        scope = g.get("telegram_scope") if telegram_mode else cookie_hash(DEMO_COOKIE)
         new_token = token_urlsafe(32) if scope is None else None
         if new_token:
             scope = sha256(new_token.encode("ascii")).hexdigest()
@@ -265,8 +316,9 @@ def create_portal(database=None):
                            (receipt, str(uuid4())))
                 db.execute("INSERT INTO account_contributions VALUES (?, ?)", (accounts["donor"], receipt))
             response, status = start_session(db, {"id": accounts[role], "role": role, "scope_hash": scope}, 200)
-            response.set_cookie(DEMO_COOKIE, new_token or request.cookies[DEMO_COOKIE], max_age=SESSION_SECONDS,
-                                httponly=True, samesite="Lax", secure=request.is_secure)
+            if not telegram_mode:
+                response.set_cookie(DEMO_COOKIE, new_token or request.cookies[DEMO_COOKIE], max_age=SESSION_SECONDS,
+                                    **cookie_options())
             return response, status
 
     @app.post("/api/auth/logout")
@@ -275,7 +327,7 @@ def create_portal(database=None):
         with connect() as db:
             db.execute("DELETE FROM account_sessions WHERE token_hash=?", (cookie_hash(SESSION_COOKIE),))
         response = jsonify(user=None)
-        response.delete_cookie(SESSION_COOKIE, httponly=True, samesite="Lax", secure=request.is_secure)
+        response.delete_cookie(SESSION_COOKIE, **cookie_options())
         return response
 
     @app.get("/api/account")
@@ -493,7 +545,25 @@ def create_portal(database=None):
     return app
 
 
-if __name__ == "__main__":
+def main():
     from waitress import serve
 
-    serve(create_portal(), host="127.0.0.1", port=8060, max_request_body_size=MAX_PHOTO + 64 * 1024)
+    telegram_host = os.environ.get("SCHOOL_PORTAL_TELEGRAM_HOST", "").strip()
+    options = {"host": "127.0.0.1", "port": 8060, "max_request_body_size": MAX_PHOTO + 64 * 1024}
+    if telegram_host:
+        token = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
+        key_hex = os.environ.get("TELEGRAM_WEBAPP_HMAC_KEY", "").strip()
+        try:
+            key = bytes.fromhex(key_hex) if key_hex else signing_key(token) if token else None
+            users = {int(value) for value in os.environ.get("BOT_ALLOWED_CHAT_IDS", "").split(",") if value.strip()}
+            app = create_portal(telegram_host=telegram_host, telegram_key=key, telegram_users=users)
+        except ValueError as error:
+            raise SystemExit(str(error)) from None
+        options.update(port=8061, trusted_proxy="127.0.0.1", trusted_proxy_headers={"x-forwarded-proto"})
+    else:
+        app = create_portal()
+    serve(app, **options)
+
+
+if __name__ == "__main__":
+    main()

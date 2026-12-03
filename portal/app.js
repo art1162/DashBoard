@@ -27,6 +27,7 @@ const main=document.querySelector('main');
 const reducedMotion=window.matchMedia('(prefers-reduced-motion: reduce)');
 const accountLink=document.querySelector('[data-account-link]');
 const roles={donor:'Благотворитель',recipient:'Получатель помощи'};
+const telegramMode=location.pathname==='/telegram-site';
 let currentUser=null;
 
 function showAccountLink(user) {
@@ -35,7 +36,7 @@ function showAccountLink(user) {
     refreshCatalog=true;
   }
   currentUser=user;
-  accountLink.href=url(user?'account':'login');
+  accountLink.href=url(user?'account':telegramMode?'demo':'login');
   accountLink.textContent=user?'Личный кабинет':'Войти';
 }
 
@@ -54,6 +55,20 @@ async function api(route, method='GET', data) {
   return result;
 }
 
+async function openTelegramSite() {
+  const sdk=document.createElement('script');
+  sdk.src='https://telegram.org/js/telegram-web-app.js?65';
+  await new Promise((resolve,reject)=>{
+    sdk.onload=resolve;
+    sdk.onerror=()=>reject(new Error('Не удалось загрузить Telegram. Откройте сайт из бота ещё раз.'));
+    document.head.append(sdk);
+  });
+  const webApp=window.Telegram?.WebApp;
+  if(!webApp?.initData) throw new Error('Откройте сайт кнопкой «Открыть сайт» в личном чате с ботом.');
+  webApp.ready();
+  await api('telegram/launch','POST',{init_data:webApp.initData});
+}
+
 function card(person,i) {
   return `<a class="card glass" data-art="${person.art}" href="${url('profile',person.id)}" style="--i:${i}">
     <div class="card-art"><span class="item-name">${esc(person.category)}</span>${image(person.art)}</div>
@@ -64,22 +79,28 @@ function home() {
   const donor=currentUser?.role==='donor';
   const homeActions=donor
     ? button('Помочь',url('catalog'))+button('Получить отчёт',url('report'),'secondary')
-    : currentUser ? button('Подать заявку',url('application'))+button('Отправить отчёт',url('upload'),'secondary') : '';
+    : currentUser ? button('Подать заявку',url('application'))+button('Отправить отчёт',url('upload'),'secondary')
+      : button('Попробовать демо',url('demo'));
   return `<div class="home"><section class="hero" aria-labelledby="home-title">
-    <div class="hero-copy" data-enter><h1 class="reveal" id="home-title">Помогите собрать <span>ребёнка к школе</span></h1>
-      <p class="reveal two">Выберите школьника и подарите то, что нужно к урокам.</p>
-      ${homeActions?`<div class="hero-actions reveal three">${homeActions}</div>`:''}
-      <span class="region reveal three">${designIcon('pin')} Хабаровский край</span>
+    <div class="hero-copy" data-enter>
+      <span class="region reveal">${designIcon('pin')} Хабаровский край</span>
+      <h1 class="reveal two" id="home-title">Помогите собрать <span>ребёнка к школе</span></h1>
+      <p class="reveal two">Здесь можно помочь школьнику с нужными вещами или подать заявку от школы и соцзащиты.</p>
+      <div class="hero-actions reveal three">${homeActions}</div>
     </div>
-    <div class="hero-art reveal two"><img class="figma-lens" src="/portal/assets/lens.svg" alt="" aria-hidden="true">
+    <div class="hero-art reveal two">
       <div class="hero-object">${image('hero','Фиолетовый стеклянный рюкзак, линейка и карандаш')}</div>
     </div></section>
     ${donor?`<section aria-labelledby="home-cases"><div class="section-head"><h2 id="home-cases">Кому нужна помощь</h2><a class="all-link" href="${url('catalog')}">Весь каталог</a></div>
       <div class="cards">${people.slice(0,3).map(card).join('')}</div>
     </section>`:''}
-    <section class="steps glass" aria-labelledby="home-steps"><h2 id="home-steps">Как это работает</h2>
-      <ol><li>${smallIcon('book')}Выберите вещь</li><li>${smallIcon('heart')}Помогите как удобно</li><li>${smallIcon('mail')}Получите отчёт</li></ol>
-    </section><p class="privacy">${designIcon('shield')}В учебной версии используются вымышленные обезличенные анкеты.</p></div>`;
+    <section class="home-process" aria-labelledby="home-steps"><h2 id="home-steps">От заявки до отчёта</h2>
+      <ol class="home-stages">
+        <li>${smallIcon('book')}<div><h3>Заявка на помощь</h3><p>Школа или соцзащита указывает, что нужно школьнику.</p></div></li>
+        <li>${smallIcon('heart')}<div><h3>Передача вещи</h3><p>Благотворитель выбирает вещь и удобный способ помочь.</p></div></li>
+        <li>${smallIcon('mail')}<div><h3>Фотоотчёт</h3><p>Получатель подтверждает передачу, а благотворитель видит результат.</p></div></li>
+      </ol>
+    </section></div>`;
 }
 
 function wrap(title,content,opts={}) {
@@ -211,11 +232,11 @@ function authForm(register=false,detail) {
 }
 
 function demo() {
-  const permissions={donor:'Помочь школьнику и посмотреть отчёт о передаче.',recipient:'Подать заявку от школы или соцзащиты и отправить фотоотчёт.'};
-  const cards=Object.entries(roles).map(([role,label])=>`<form class="panel glass" data-form="demo">
-    <h2>${label}</h2><p>${permissions[role]}</p><input type="hidden" name="role" value="${role}">
+  const permissions={donor:'Выберите вещь для школьника и получите отчёт о передаче.',recipient:'Подайте заявку от школы или соцзащиты и отправьте фотоотчёт.'};
+  const cards=Object.entries(roles).map(([role,label])=>`<form class="panel demo-role demo-role-${role}" data-form="demo">
+    ${smallIcon(role==='donor'?'heart':'book')}<h2>${label}</h2><p>${permissions[role]}</p><input type="hidden" name="role" value="${role}">
     <div class="actions">${submit(`Войти как ${role==='donor'?'благотворитель':'получатель помощи'}`)}</div></form>`).join('');
-  return wrap('Демо-аккаунт',`<div class="split">${cards}</div>`,{detail:'Выберите роль для работы с учебными данными.'});
+  return wrap('Демо-аккаунт',`<div class="demo-roles">${cards}</div>`,{detail:'Выберите роль и попробуйте сайт без регистрации.'});
 }
 
 function account(data) {
@@ -318,6 +339,7 @@ const accountPages=new Set(['login','register','account']);
 
 async function route(page,id) {
   const requiredRole=donorPages.has(page)?'donor':recipientPages.has(page)?'recipient':null;
+  if(telegramMode&&!currentUser&&(requiredRole||accountPages.has(page)||!page||page==='home')) return demo();
   if(requiredRole&&!currentUser) return authForm(false,'Войдите в аккаунт, чтобы открыть этот раздел.');
   if(requiredRole&&currentUser.role!==requiredRole) {
     return wrap('Раздел недоступен',`<section class="panel glass"><p>Для этого раздела нужна роль «${roles[requiredRole]}».</p>
@@ -365,12 +387,17 @@ async function route(page,id) {
 }
 let renderVersion=0;
 let refreshCatalog=true;
+let telegramLaunch;
 async function render(moveFocus=false) {
   const version=++renderVersion;
-  const [page='home',id]=location.hash.replace(/^#\/?/,'').split('/');
+  const [page,id]=(location.hash.startsWith('#/')?location.hash.slice(2):'').split('/');
   let content;
   main.setAttribute('aria-busy','true');
   try {
+    if(telegramMode) {
+      telegramLaunch??=openTelegramSite();
+      await telegramLaunch;
+    }
     const {user}=await api('auth/session');
     if(version!==renderVersion) return;
     showAccountLink(user);
@@ -380,7 +407,10 @@ async function render(moveFocus=false) {
     }
     content=await route(page,id);
   } catch(error) {
-    if(error.status===401) {
+    if(telegramMode) {
+      content=wrap('Сайт в Telegram',`<section class="panel glass"><p role="alert">${esc(error.message)}</p>
+        <div class="actions"><button type="button" class="button secondary" data-retry>Повторить</button></div></section>`);
+    } else if(error.status===401) {
       showAccountLink(null);
       content=authForm(false,'Войдите в аккаунт, чтобы продолжить.');
     } else {
@@ -406,6 +436,7 @@ async function render(moveFocus=false) {
 main.addEventListener('click',event=>{
   if(event.target.closest('[data-retry]')) {
     refreshCatalog=true;
+    telegramLaunch=null;
     render();
   }
   const amount=event.target.closest('[data-amount]');
@@ -449,7 +480,7 @@ main.addEventListener('submit',async event=>{
       const {confirmation,...credentials}=fields;
       const {user}=await api(`auth/${type}`,'POST',credentials);
       showAccountLink(user);
-      target=url(user?'account':'login');
+      target=url(user?'account':telegramMode?'demo':'login');
     } else if(type==='payment') {
       history.pushState({payment:{id:caseId,amount:Number(fields.amount),requestId:crypto.randomUUID()}},'',url('bank',caseId));
       render(true);

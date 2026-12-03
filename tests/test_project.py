@@ -394,6 +394,17 @@ class ProjectTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             mini_app_url("http://127.0.0.1:8050/telegram")
 
+    def test_site_command_opens_website_and_keeps_dashboard_for_coordinator(self):
+        site_url = "https://school.example/telegram-site"
+        self.bot = SchoolBot(self.telegram, self.store, {101}, self.app_url, site_url=site_url)
+        self.send("/site", chat_id=999)
+        self.assertEqual(self.telegram.messages, [])
+        self.send("/start")
+        buttons = self.telegram.messages[-1]["reply_markup"]["inline_keyboard"]
+        self.assertEqual([row[0]["web_app"]["url"] for row in buttons], [site_url, self.app_url])
+        self.send("/site")
+        self.assertEqual(self.telegram.messages[-1]["reply_markup"]["inline_keyboard"][0][0]["web_app"]["url"], site_url)
+
     def test_old_widget_dashboard_action_sends_only_the_app_button(self):
         self.send("/need N-01 marketplace 2 Пеналы")
         self.send("/event N-01 accepted 2")

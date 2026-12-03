@@ -9,11 +9,12 @@ from workflow import AidJournal
 
 
 MINI_APP_PATH = "/telegram"
+SITE_APP_PATH = "/telegram-site"
 INIT_DATA_TTL = 60 * 60
 WEBAPP_SCRIPT = "https://telegram.org/js/telegram-web-app.js?65"
 
 
-def mini_app_url(value):
+def mini_app_url(value, *, path=MINI_APP_PATH, variable="TELEGRAM_MINI_APP_URL"):
     value = value.strip()
     if not value:
         return None
@@ -21,16 +22,16 @@ def mini_app_url(value):
         url = urlsplit(value)
         valid = (url.scheme == "https" and url.hostname and url.port != 0 and not url.username
                  and not url.password and not url.query and not url.fragment
-                 and url.path.rstrip("/") == MINI_APP_PATH)
+                 and url.path.rstrip("/") == path)
     except ValueError:
         valid = False
     if not valid:
-        raise ValueError("TELEGRAM_MINI_APP_URL должен быть HTTPS-адресом со страницей /telegram.")
+        raise ValueError(f"{variable} должен быть HTTPS-адресом со страницей {path}.")
     return value.rstrip("/")
 
 
-def app_button(url):
-    return {"text": "Открыть дашборд в Telegram", "web_app": {"url": url}}
+def app_button(url, text="Открыть дашборд в Telegram"):
+    return {"text": text, "web_app": {"url": url}}
 
 
 def signing_key(bot_token):

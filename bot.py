@@ -11,7 +11,7 @@ from urllib.parse import quote
 from urllib.request import Request, urlopen
 
 from data import CHANNELS, MAX_FILE_BYTES, MONEY_EVENTS, aggregate, display_amount, display_date, parse_csv, select_records
-from miniapp import app_button, mini_app_url
+from miniapp import SITE_APP_PATH, app_button, mini_app_url
 from panel import PERIODS, PREFIX, BotPanel, keyboard, next_button, private_owner
 from snapshots import EXAMPLE_CSV, SnapshotStore
 from workflow import EVENT_NAMES, STEPS, AidJournal
@@ -21,6 +21,7 @@ HELP = (
     "Вместе в школу\n\n"
     "/panel — панель с кнопками. /widget — HTML-виджет. /menu — текстовое меню.\n\n"
     "/app — открыть дашборд как приложение в Telegram.\n"
+    "/site — открыть сайт «Вместе в школу» в Telegram.\n"
     "/need N-01 personal 3 Рюкзаки — зарегистрировать потребность.\n"
     "/position N-01 — проверить статус и формат следующей команды.\n"
     "/event N-01 accepted 3 — отметить выполненный этап.\n"
@@ -120,12 +121,13 @@ def summary(records, period):
 
 
 class SchoolBot:
-    def __init__(self, telegram, store, allowed_chat_ids, mini_url=None):
+    def __init__(self, telegram, store, allowed_chat_ids, mini_url=None, *, site_url=None):
         self.telegram = telegram
         self.store = store
         self.journal = AidJournal(store)
         self.allowed_chat_ids = allowed_chat_ids
         self.mini_url = mini_url
+        self.site_url = site_url
         self.panel = BotPanel(telegram, store, self.journal, allowed_chat_ids, self.send_app, mini_url)
 
     def send(self, chat_id, text, *, markup=None, show_app=False):
@@ -144,9 +146,21 @@ class SchoolBot:
                            protect_content=True, reply_markup={"inline_keyboard": [[app_button(self.mini_url)]]})
 
     def set_app_menu(self, chat_id):
-        if self.mini_url:
+        launch_url = self.site_url or self.mini_url
+        if launch_url:
+            label = "Сайт" if self.site_url else "Дашборд"
             self.telegram.call("setChatMenuButton", chat_id=chat_id,
-                               menu_button={"type": "web_app", "text": "Дашборд", "web_app": {"url": self.mini_url}})
+                               menu_button={"type": "web_app", "text": label, "web_app": {"url": launch_url}})
+
+    def send_site(self, chat_id, *, start=False):
+        if not self.site_url:
+            self.send(chat_id, "Сайт в Telegram пока не подключён.")
+            return
+        keyboard_rows = [[app_button(self.site_url, "Открыть сайт")]]
+        if start and self.mini_url:
+            keyboard_rows.append([app_button(self.mini_url)])
+        self.send(chat_id, "Вместе в школу\nВыберите демо-роль в приложении сайта.",
+                  markup={"inline_keyboard": keyboard_rows})
 
     def import_csv(self, chat_id, raw, label):
         records = parse_csv(raw)
@@ -348,6 +362,8 @@ class SchoolBot:
                 return
         if "document" in message:
             self.receive_document(chat_id, message["document"])
+        elif command == "/site" or (command == "/start" and self.site_url):
+            self.send_site(chat_id, start=command == "/start")
         elif command in {"/start", "/panel", "/widget"}:
             self.open_panel(chat_id, native=command == "/widget")
         elif command in {"/app", "/dashboard"}:
@@ -410,6 +426,7 @@ def main():
         raise SystemExit("BOT_ALLOWED_CHAT_IDS должен содержать числовые ID через запятую.") from None
     try:
         mini_url = mini_app_url(os.environ.get("TELEGRAM_MINI_APP_URL", ""))
+        site_url = mini_app_url(os.environ.get("TELEGRAM_SITE_URL", ""), path=SITE_APP_PATH, variable="TELEGRAM_SITE_URL")
     except ValueError as error:
         raise SystemExit(str(error)) from None
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
@@ -417,7 +434,14 @@ def main():
     store.initialize()
     if not allowed:
         logging.info("Режим настройки. Отправьте /start боту и добавьте ID в BOT_ALLOWED_CHAT_IDS.")
-    SchoolBot(Telegram(token), store, allowed, mini_url).poll()
+    bot = SchoolBot(Telegram(token), store, allowed, mini_url, site_url=site_url)
+    if site_url:
+        for chat_id in allowed:
+            try:
+                bot.set_app_menu(chat_id)
+            except TelegramError as error:
+                logging.warning("Не удалось обновить меню Telegram (%s). Команда /site доступна.", error.code)
+    bot.poll()
 
 
 if __name__ == "__main__":

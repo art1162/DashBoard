@@ -1,13 +1,18 @@
 import io
+import hmac
+import json
 import sqlite3
 import tempfile
 import unittest
 from contextlib import closing
 from pathlib import Path
 from secrets import token_urlsafe
+from time import time
 from unittest.mock import patch
+from urllib.parse import urlencode
 from uuid import uuid4
 
+from miniapp import signing_key
 from portal_server import ROOT, SESSION_COOKIE, create_portal
 from werkzeug.security import check_password_hash, generate_password_hash
 
@@ -28,6 +33,37 @@ class PortalTest(unittest.TestCase):
         })
         self.assertEqual(response.status_code, 201)
         return client
+
+    def test_telegram_demo_requires_signed_launch_and_keeps_each_chat_separate(self):
+        key = signing_key("123:unit-test")
+        host = "school.example"
+        demo = create_portal(self.db.with_name("telegram.sqlite3"), telegram_host=host,
+                             telegram_key=key, telegram_users={101, 202})
+        base = f"https://{host}"
+        client = demo.test_client()
+
+        def launch(bot_client, telegram_id, digest_key=key):
+            payload = {"auth_date": str(int(time())), "user": json.dumps({"id": telegram_id})}
+            signature = hmac.digest(digest_key, "\n".join(f"{k}={v}" for k, v in sorted(payload.items())).encode(), "sha256")
+            return bot_client.post("/api/telegram/launch", base_url=base,
+                                   json={"init_data": urlencode(dict(payload, hash=signature.hex()))})
+
+        with client.get("/telegram-site", base_url=base) as response:
+            self.assertEqual(response.status_code, 200)
+        self.assertEqual(client.post("/api/auth/demo", base_url=base, json={"role": "donor"}).status_code, 401)
+        self.assertEqual(launch(client, 101, b"wrong key").status_code, 401)
+        self.assertEqual(launch(client, 999).status_code, 403)
+        signed = launch(client, 101)
+        self.assertEqual(signed.status_code, 200)
+        self.assertIn("Partitioned", signed.headers["Set-Cookie"])
+        self.assertEqual(client.post("/api/auth/register", base_url=base, json={}).status_code, 404)
+        self.assertEqual(client.post("/api/auth/demo", base_url=base, json={"role": "donor"}).status_code, 200)
+        receipt = client.get("/api/account", base_url=base).get_json()["history"][0]["code"]
+        self.assertEqual(launch(client, 202).status_code, 200)
+        self.assertEqual(client.get("/api/account", base_url=base).status_code, 401)
+        client.post("/api/auth/demo", base_url=base, json={"role": "donor"})
+        self.assertEqual(client.get(f"/api/reports/{receipt}", base_url=base).status_code, 404)
+        self.assertEqual(self.client.get("/telegram-site").status_code, 404)
 
     def test_demo_contribution_is_persistent_and_counted_only_once(self):
         self.register(self.client, "test.donor")
