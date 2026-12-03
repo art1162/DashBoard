@@ -394,16 +394,37 @@ class ProjectTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             mini_app_url("http://127.0.0.1:8050/telegram")
 
-    def test_site_command_opens_website_and_keeps_dashboard_for_coordinator(self):
+    def test_start_restores_panel_with_website_configured(self):
         site_url = "https://school.example/telegram-site"
         self.bot = SchoolBot(self.telegram, self.store, {101}, self.app_url, site_url=site_url)
         self.send("/site", chat_id=999)
         self.assertEqual(self.telegram.messages, [])
-        self.send("/start")
-        buttons = self.telegram.messages[-1]["reply_markup"]["inline_keyboard"]
-        self.assertEqual([row[0]["web_app"]["url"] for row in buttons], [site_url, self.app_url])
+        self.store.save(101, "Тест", parse_csv(CSV))
+        with patch.object(self.telegram, "call") as call:
+            self.send("/start")
+            panel = call.call_args
+            call.reset_mock()
+            self.send("/panel")
+            self.assertEqual(call.call_args, panel)
+        self.assertEqual(panel.args, ("sendPhoto",))
+        self.assertIn("Новая потребность", str(panel.kwargs["reply_markup"]))
+        self.assertIn(self.app_url, str(panel.kwargs["reply_markup"]))
+        self.assertNotIn(site_url, str(panel.kwargs["reply_markup"]))
         self.send("/site")
         self.assertEqual(self.telegram.messages[-1]["reply_markup"]["inline_keyboard"][0][0]["web_app"]["url"], site_url)
+
+    def test_chat_menu_prefers_dashboard_and_resets_the_old_site_button(self):
+        site_url = "https://school.example/telegram-site"
+        with patch.object(self.telegram, "call") as call:
+            bot = SchoolBot(self.telegram, self.store, {101}, self.app_url, site_url=site_url)
+            bot.set_app_menu(101)
+        call.assert_called_once_with("setChatMenuButton", chat_id=101,
+                                    menu_button={"type": "web_app", "text": "Дашборд",
+                                                 "web_app": {"url": self.app_url}})
+        with patch.object(self.telegram, "call") as call:
+            bot = SchoolBot(self.telegram, self.store, {101}, site_url=site_url)
+            bot.set_app_menu(101)
+        call.assert_called_once_with("setChatMenuButton", chat_id=101, menu_button={"type": "commands"})
 
     def test_old_widget_dashboard_action_sends_only_the_app_button(self):
         self.send("/need N-01 marketplace 2 Пеналы")

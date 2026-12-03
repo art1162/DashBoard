@@ -20,14 +20,14 @@ RUNTIME = ROOT / "instance"
 sys.path.insert(0, str(ROOT))
 
 from bot import SchoolBot, Telegram, TelegramError
-from miniapp import SITE_APP_PATH, mini_app_url, signing_key
+from miniapp import MINI_APP_PATH, SITE_APP_PATH, mini_app_url, signing_key
 from snapshots import SnapshotStore
 
 
 class Connector:
     def __init__(self):
         self.window = tk.Tk()
-        self.window.title("Вместе в школу — подключение сайта к Telegram")
+        self.window.title("Вместе в школу — запуск Telegram-бота")
         self.window.minsize(490, 260)
         self.events = queue.Queue()
         self.children = []
@@ -73,7 +73,7 @@ class Connector:
             return
         self.token.delete(0, "end")
         self.connect_button.state(["disabled"])
-        self.status.set("Проверяю бота и готовлю HTTPS-адрес…")
+        self.status.set("Проверяю бота и готовлю адреса сайта и дашборда…")
         threading.Thread(target=self.connect, args=(token, {int(value) for value in chat_ids.split(",")}),
                          daemon=True).start()
 
@@ -85,22 +85,36 @@ class Connector:
         self.children.append(process)
         return process
 
-    def start_tunnel(self):
+    def start_tunnel(self, port, path, log_name):
         binary = shutil.which("cloudflared") or RUNTIME / "cloudflared.exe"
         if not Path(binary).is_file():
             raise RuntimeError("Установите cloudflared для временного HTTPS-адреса.")
-        log_name = "telegram-site-tunnel.log"
         process = self.child([str(binary), "tunnel", "--no-autoupdate", "--protocol", "http2",
-                              "--url", "http://127.0.0.1:8061"], log_name)
+                              "--url", f"http://127.0.0.1:{port}"], log_name)
         for _ in range(60):
             log = (RUNTIME / log_name).read_text(encoding="utf-8", errors="replace")
             match = re.search(r"https://[a-z0-9-]+\.trycloudflare\.com\b", log)
             if match:
-                return match[0] + SITE_APP_PATH
+                return match[0] + path
             if process.poll() is not None:
                 break
             time.sleep(.5)
-        raise RuntimeError("Не удалось получить временный HTTPS-адрес.")
+        raise RuntimeError(f"Не удалось получить временный HTTPS-адрес для {path}.")
+
+    @staticmethod
+    def wait_for_app(url, marker, name, server=None):
+        deadline = time.monotonic() + 18
+        while time.monotonic() < deadline:
+            if server is not None and server.poll() is not None:
+                raise RuntimeError(f"Сервер остановился. Проверьте журнал запуска для приложения «{name}».")
+            try:
+                with urlopen(url, timeout=3) as response:
+                    if marker in response.read(32_768):
+                        return
+            except (URLError, OSError):
+                pass
+            time.sleep(.5)
+        raise RuntimeError(f"Не удалось открыть приложение «{name}» по HTTPS.")
 
     def connect(self, token, chat_ids):
         try:
@@ -108,38 +122,34 @@ class Connector:
             username = telegram.call("getMe")["username"]
             if telegram.call("getWebhookInfo").get("url"):
                 raise RuntimeError("Для этого бота уже настроен webhook. Запустите подключение с ботом, который использует опрос Telegram.")
-            url = self.start_tunnel()
-            environment = dict(os.environ, SCHOOL_PORTAL_TELEGRAM_HOST=urlsplit(url).hostname,
-                               TELEGRAM_WEBAPP_HMAC_KEY=signing_key(token).hex(),
+            environment = dict(os.environ, TELEGRAM_WEBAPP_HMAC_KEY=signing_key(token).hex(),
                                BOT_ALLOWED_CHAT_IDS=",".join(map(str, sorted(chat_ids))))
             environment.pop("TELEGRAM_BOT_TOKEN", None)
             python = ROOT / ".venv" / "Scripts" / "python.exe"
-            server = self.child([str(python), "portal_server.py"], "telegram-site-server.log", environment)
-            for _ in range(20):
-                if server.poll() is not None:
-                    raise RuntimeError("Демосервер остановился. Проверьте, свободен ли порт 8061.")
-                try:
-                    with urlopen(url, timeout=3) as response:
-                        if b"/portal/app.js" in response.read(32_768):
-                            break
-                except (URLError, OSError):
-                    time.sleep(.5)
-            else:
-                raise RuntimeError("Telegram пока не сможет открыть HTTPS-адрес сайта.")
             store = SnapshotStore.from_env()
             store.initialize()
+            url = self.start_tunnel(8061, SITE_APP_PATH, "telegram-site-tunnel.log")
+            portal_env = dict(environment, SCHOOL_PORTAL_TELEGRAM_HOST=urlsplit(url).hostname)
+            portal = self.child([str(python), "portal_server.py"], "telegram-site-server.log", portal_env)
             dashboard = mini_app_url(os.environ.get("TELEGRAM_MINI_APP_URL", ""))
+            dashboard_server = None
+            if not dashboard:
+                dashboard = self.start_tunnel(8051, MINI_APP_PATH, "telegram-dashboard-tunnel.log")
+                dashboard_env = dict(environment, TELEGRAM_MINI_APP_ONLY="1", SNAPSHOT_DB=str(store.path.resolve()))
+                dashboard_server = self.child([str(python), "app.py"], "telegram-dashboard-server.log", dashboard_env)
+            self.wait_for_app(dashboard, b"telegram-web-app.js", "Дашборд", dashboard_server)
+            self.wait_for_app(url, b"/portal/app.js", "Сайт", portal)
             bot = SchoolBot(telegram, store, chat_ids, dashboard, site_url=url)
             for chat_id in chat_ids:
                 bot.set_app_menu(chat_id)
-            self.events.put(("connected", f"@{username}: откройте «Сайт» или отправьте /site. Оставьте это окно открытым.", username))
+            self.events.put(("connected", f"@{username}: /start открывает панель, /app — дашборд, /site — сайт. Оставьте это окно открытым.", username))
             bot.poll()
         except TelegramError as error:
             self.events.put(("error", f"Telegram отклонил подключение ({error.code or 'сеть'}). Проверьте токен и ID чата.", None))
         except RuntimeError as error:
             self.events.put(("error", str(error), None))
         except (SystemExit, ValueError, OSError):
-            self.events.put(("error", "Не удалось подключить сайт. Проверьте настройки и состояние другого экземпляра бота.", None))
+            self.events.put(("error", "Не удалось запустить бота. Проверьте настройки и состояние другого экземпляра бота.", None))
         finally:
             self.stop_children()
 

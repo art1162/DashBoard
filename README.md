@@ -91,7 +91,7 @@ $env:BOT_ALLOWED_CHAT_IDS = '123456789'
 
 ## Сайт внутри Telegram
 
-Кнопка **Сайт** в меню бота или команда `/site` открывает сайт в Telegram. В приложении доступны обе демороли. Сайт проверяет подпись Telegram и ID чата. У каждого разрешённого чата своя пара демо-аккаунтов. Данные хранятся отдельно в `instance/telegram-portal-demo.sqlite3`.
+Команда `/site` открывает сайт в Telegram. Команда `/start` открывает панель бота, а в меню находится кнопка **Дашборд**, если дашборд подключён. В приложении сайта доступны обе демороли. Сайт проверяет подпись Telegram и ID чата. У каждого разрешённого чата своя пара демо-аккаунтов. Данные хранятся отдельно в `instance/telegram-portal-demo.sqlite3`.
 
 Для подключения на Windows установите [cloudflared](https://developers.cloudflare.com/tunnel/get-started/quick-tunnels/) или положите `cloudflared.exe` в папку `instance`, затем запустите окно подключения.
 
@@ -99,7 +99,7 @@ $env:BOT_ALLOWED_CHAT_IDS = '123456789'
 & .\.venv\Scripts\pythonw.exe scripts/connect_telegram_site.pyw
 ```
 
-Введите токен BotFather в скрытое поле и укажите разрешённый ID чата. После подключения оставьте окно открытым. При следующем подключении с временным туннелем адрес обновится. Для постоянного размещения задайте HTTPS-адрес /telegram-site в `TELEGRAM_SITE_URL` у бота, а сервер запустите с доменом в `SCHOOL_PORTAL_TELEGRAM_HOST`, тем же списком `BOT_ALLOWED_CHAT_IDS` и ключом `TELEGRAM_WEBAPP_HMAC_KEY` или токеном `TELEGRAM_BOT_TOKEN`. Прокси должен передавать имя внешнего хоста и протокол HTTPS. [Документация Telegram Mini Apps](https://core.telegram.org/bots/webapps).
+Введите токен BotFather в скрытое поле и укажите разрешённый ID чата. Окно запуска подключает сайт и дашборд. После подключения оставьте окно открытым. При следующем подключении временные адреса обновятся. Для постоянного размещения используйте [инструкцию по развёртыванию](docs/deploy.md). [Документация Telegram Mini Apps](https://core.telegram.org/bots/webapps).
 
 ## Дашборд внутри Telegram
 
