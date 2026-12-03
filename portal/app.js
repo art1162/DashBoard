@@ -12,7 +12,6 @@ const glyphs = {
   box:'<path d="m4 7 8-4 8 4v10l-8 4-8-4V7Zm0 0 8 4 8-4m-8 4v10"/>',
   bag:'<path d="M5 7h14l1 14H4L5 7Zm4 2V6a3 3 0 1 1 6 0v3"/>',
   wallet:'<rect x="3" y="6" width="18" height="13" rx="3"/><path d="M21 10h-5a2.5 2.5 0 0 0 0 5h5M5 6l9-4 2 4"/>',
-  photo:'<rect x="3" y="5" width="18" height="14" rx="3"/><circle cx="9" cy="10" r="1"/><path d="m4 17 4-4 3 2 4-5 6 7"/>',
 };
 const media=Object.fromEntries(['hero','pack','uniform','stationery'].map(key=>[key,`/portal/assets/${key}.png`]));
 const icon=name=>`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${glyphs[name]}</svg>`;
@@ -27,9 +26,14 @@ const image=(art,label='')=>`<img src="${media[art]}" alt="${label}" width="760"
 const main=document.querySelector('main');
 const reducedMotion=window.matchMedia('(prefers-reduced-motion: reduce)');
 const accountLink=document.querySelector('[data-account-link]');
+const roles={donor:'Благотворитель',recipient:'Получатель помощи'};
 let currentUser=null;
 
 function showAccountLink(user) {
+  if(currentUser?.role!==user?.role||currentUser?.login!==user?.login||currentUser?.demo!==user?.demo) {
+    people=[];
+    refreshCatalog=true;
+  }
   currentUser=user;
   accountLink.href=url(user?'account':'login');
   accountLink.textContent=user?'Личный кабинет':'Войти';
@@ -57,18 +61,22 @@ function card(person,i) {
 }
 
 function home() {
+  const donor=currentUser?.role==='donor';
+  const homeActions=donor
+    ? button('Помочь',url('catalog'))+button('Получить отчёт',url('report'),'secondary')
+    : currentUser ? button('Подать заявку',url('application'))+button('Отправить отчёт',url('upload'),'secondary') : '';
   return `<div class="home"><section class="hero" aria-labelledby="home-title">
     <div class="hero-copy" data-enter><h1 class="reveal" id="home-title">Помогите собрать <span>ребёнка к школе</span></h1>
       <p class="reveal two">Выберите школьника и подарите то, что нужно к урокам.</p>
-      <div class="hero-actions reveal three">${button('Выбрать анкету',url('catalog'))}${button('Нужна помощь',url('family'),'secondary')}</div>
+      ${homeActions?`<div class="hero-actions reveal three">${homeActions}</div>`:''}
       <span class="region reveal three">${designIcon('pin')} Хабаровский край</span>
     </div>
     <div class="hero-art reveal two"><img class="figma-lens" src="/portal/assets/lens.svg" alt="" aria-hidden="true">
       <div class="hero-object">${image('hero','Фиолетовый стеклянный рюкзак, линейка и карандаш')}</div>
     </div></section>
-    <section aria-labelledby="home-cases"><div class="section-head"><h2 id="home-cases">Кому нужна помощь</h2><a class="all-link" href="${url('catalog')}">Весь каталог</a></div>
+    ${donor?`<section aria-labelledby="home-cases"><div class="section-head"><h2 id="home-cases">Кому нужна помощь</h2><a class="all-link" href="${url('catalog')}">Весь каталог</a></div>
       <div class="cards">${people.slice(0,3).map(card).join('')}</div>
-    </section>
+    </section>`:''}
     <section class="steps glass" aria-labelledby="home-steps"><h2 id="home-steps">Как это работает</h2>
       <ol><li>${smallIcon('book')}Выберите вещь</li><li>${smallIcon('heart')}Помогите как удобно</li><li>${smallIcon('mail')}Получите отчёт</li></ol>
     </section><p class="privacy">${designIcon('shield')}В учебной версии используются вымышленные обезличенные анкеты.</p></div>`;
@@ -102,7 +110,7 @@ const art=p=>`<aside class="side-art glass">${image(p.art)}</aside>`;
 const summary=p=>`<aside class="panel glass"><span class="pill">${icon('heart')}Учебный сбор</span><h2>${esc(p.item)}</h2>
   <p>${money(p.raised)} из ${money(p.total)}</p><progress class="progress" aria-label="Собрано" max="${p.total}" value="${p.raised}"></progress><p>Осталось ${money(p.total-p.raised)}</p></aside>`;
 const name=p=>`${esc(p.name)}, ${p.grade} класс`;
-const back=(page,id)=>({back:url(page,id),backText:page==='catalog'?'К каталогу':page==='profile'?'К анкете':page==='methods'?'К способам помощи':page==='family'?'К разделу для семьи':page==='staff'?'К заявкам':'Назад'});
+const back=(page,id)=>({back:url(page,id),backText:page==='catalog'?'К каталогу':page==='profile'?'К анкете':page==='methods'?'К способам помощи':page==='account'?'В личный кабинет':'Назад'});
 function profile(p) {
   return wrap(name(p),`<div class="split"><section class="panel glass"><span class="pill">${icon('shield')}Учебная анкета</span><h2>Что нужно к школе</h2>
     <div class="need"><div><strong>${esc(p.item)}</strong><p>${esc(p.need)}</p></div><span>${money(p.total)}</span></div>
@@ -191,6 +199,8 @@ function authForm(register=false,detail) {
   const title=register?'Регистрация':'Вход';
   const submitLabel=register?'Создать аккаунт':'Войти';
   return `<div class="auth-view">${wrap(title,`<form class="panel glass" data-form="${register?'register':'login'}">
+    ${register?`<div class="field"><label for="register-role">Роль</label><select class="select" id="register-role" name="role" required><option value="">Выберите роль</option>
+      ${Object.entries(roles).map(([key,label])=>option(key,label)).join('')}</select></div>`:''}
     <label class="field">Логин<input name="login" autocomplete="username" minlength="3" maxlength="30" autocapitalize="none" spellcheck="false" required></label>
     ${register?'<p class="demo-small">От 3 до 30 символов. Подойдут буквы, цифры, точка, дефис и подчёркивание.</p>':''}
     <label class="field">Пароль<input name="password" type="password" autocomplete="${register?'new-password':'current-password'}" minlength="${register?10:1}" maxlength="128" required></label>
@@ -200,16 +210,43 @@ function authForm(register=false,detail) {
   </form>`,{detail})}</div>`;
 }
 
+function demo() {
+  const permissions={donor:'Помочь школьнику и посмотреть отчёт о передаче.',recipient:'Подать заявку от школы или соцзащиты и отправить фотоотчёт.'};
+  const cards=Object.entries(roles).map(([role,label])=>`<form class="panel glass" data-form="demo">
+    <h2>${label}</h2><p>${permissions[role]}</p><input type="hidden" name="role" value="${role}">
+    <div class="actions">${submit(`Войти как ${role==='donor'?'благотворитель':'получатель помощи'}`)}</div></form>`).join('');
+  return wrap('Демо-аккаунт',`<div class="split">${cards}</div>`,{detail:'Выберите роль для работы с учебными данными.'});
+}
+
 function account(data) {
+  const {user}=data;
+  const content=user.role==='donor'?donorAccount(data):recipientAccount(data);
+  return wrap('Личный кабинет',`<div class="split">${content}
+    <form class="panel glass" data-form="logout"><div><p>${roles[user.role]}${user.demo?' · демо':''}</p>
+    ${user.login?`<h2 class="account-login">${esc(user.login)}</h2>`:''}</div>
+    <div class="actions"><button type="submit" class="button secondary">Выйти</button></div></form></div>`);
+}
+
+function donorAccount(data) {
   const activity=data.history.map(receipt=>`<li class="account-history-item">
     <div><h3>${esc(receipt.item)}</h3><p>${esc(data.stages[receipt.stage])}${receipt.kind==='bank'?` · ${money(receipt.amount)}`:''}</p></div>
     ${receipt.kind==='bank'?button('Статус оплаты',url('payment-status',receipt.code),'secondary'):button('Открыть отчёт',url('report',receipt.code),'secondary')}
   </li>`).join('');
-  return wrap('Личный кабинет',`<div class="split"><section class="panel glass">
+  return `<section class="panel glass">
       <h2>История помощи</h2>${activity?`<ul class="account-history">${activity}</ul>`:'<p>Здесь появятся учебные взносы и передачи, оформленные после входа.</p>'}
-      <div class="actions">${button('Выбрать анкету',url('catalog'))}</div></section>
-    <form class="panel glass" data-form="logout"><div><p>Логин</p><h2 class="account-login">${esc(data.user.login)}</h2></div>
-    <div class="actions"><button type="submit" class="button secondary">Выйти</button></div></form></div>`);
+      <div class="actions">${button('Помочь',url('catalog'))}${button('Получить отчёт',url('report'),'secondary')}</div></section>`;
+}
+
+function recipientAccount({applications,deliveries}) {
+  const rows=applications.map(item=>`<li class="account-history-item"><div><h3>${esc(item.item)}</h3>
+    <p>${item.published_id?'Опубликована':'На рассмотрении'} · ${esc(item.code)}</p></div></li>`).join('');
+  const reports=deliveries.map(item=>`<li class="account-history-item">
+    <div><h3>${esc(item.item)}</h3><p>${item.has_photo?'Фотоотчёт отправлен':'Можно отправить фотоотчёт'} · ${esc(item.code)}</p></div>
+    ${item.has_photo?'':button('Отправить отчёт',url('upload',item.code),'secondary')}</li>`).join('');
+  return `<section class="panel glass">
+    <div class="actions">${button('Подать заявку',url('application'))}${button('Отправить отчёт',url('upload'),'secondary')}</div>
+    <h2>Мои заявки</h2>${rows?`<ul class="account-history">${rows}</ul>`:'<p>Поданных заявок пока нет.</p>'}
+    <h2>Отчёты о получении</h2>${reports?`<ul class="account-history">${reports}</ul>`:'<p>Здесь появятся передачи, по которым можно отправить фотоотчёт.</p>'}</section>`;
 }
 
 const receiptCode=/^[A-F0-9]{16}$/i;
@@ -244,13 +281,9 @@ function report(r) {
   const stages=r.stages.map((label,i)=>`<li class="${i>r.stage?'pending':''}" ${i===r.stage?'aria-current="step"':''}>
     ${smallIcon(i<=r.stage?'check':'box')}<span><span>${esc(label)}</span><small>${i===r.stage?'Текущий этап':i>r.stage?'Ожидается':'Выполнено'}</small></span></li>`).join('');
   return wrap('Отчёт о помощи',`<div class="split"><section class="panel glass"><h2>${esc(r.item)}</h2>
-    ${codeLabel(r.code)}<ol class="timeline">${stages}</ol></section>${lookup}</div>`);
-}
-function family() {
-  return wrap('Помощь к школе',`<div class="split"><section class="panel glass"><h2>Как получить помощь</h2><ol class="timeline">
-    <li>${smallIcon('mail')}Заполните учебную заявку</li><li>${smallIcon('book')}Укажите, что нужно к школе</li><li>${smallIcon('box')}Сохраните код заявки</li></ol>
-    <div class="actions">${button('Подать заявку',url('application'))}</div></section>
-    <section class="panel glass">${smallIcon('photo')}<h2>Уже получили вещи?</h2><div class="actions">${button('Загрузить фотоотчёт',url('upload'),'secondary')}</div></section></div>`);
+    ${codeLabel(r.code)}<ol class="timeline">${stages}</ol>
+    ${r.has_photo?`<div class="actions"><a class="button secondary" href="/api/reports/${r.code}/photo"
+      target="_blank" rel="noopener">Посмотреть фотоотчёт</a></div>`:''}</section>${lookup}</div>`);
 }
 function application() {
   return wrap('Заявка на помощь',`<form data-form="family" class="panel glass">
@@ -260,53 +293,36 @@ function application() {
     <label class="field">Город<select class="select" name="city">${['Комсомольск-на-Амуре','Хабаровск'].map(i=>option(i)).join('')}</select></label>
     <label class="field">Категория<select class="select" name="category">${['Рюкзак','Форма','Канцелярия'].map(i=>option(i)).join('')}</select></label>
     <label class="field">Что нужно<input name="item" maxlength="80" autocomplete="off" required></label>
-    <div class="actions">${submit('Отправить заявку')}</div></form>`,back('family'));
+    <div class="actions">${submit('Отправить заявку')}</div></form>`,back('account'));
 }
 function applicationDone(code) {
   return wrap('Заявка принята',`<section class="panel glass"><div class="success-icon">${icon('check')}</div>
-    <p>Заявка поступила в учебный кабинет соцзащиты.</p>${codeLabel(code)}<div class="actions">${button('На главную',url(''))}</div></section>`);
+    <p>Заявка сохранена и видна в вашем личном кабинете.</p>${codeLabel(code)}<div class="actions">${button('В личный кабинет',url('account'))}</div></section>`);
 }
-function upload() {
-  return wrap('Фотоотчёт семьи',`<form data-form="upload" class="panel glass">
-    <label class="field">Код передачи<input name="code" maxlength="16" minlength="16" autocomplete="off" required></label>
+function upload(code) {
+  return wrap('Фотоотчёт о получении',`<form data-form="upload" class="panel glass">
+    <label class="field">Код передачи<input name="code" maxlength="16" minlength="16" autocomplete="off" required value="${esc(code)}"></label>
     <label class="field">Фото полученной вещи<input name="photo" type="file" accept="image/png,image/jpeg,image/webp,.png,.jpg,.jpeg,.webp" required></label>
     <p class="demo-small">Подойдёт фото вещи без лиц и документов. Формат JPG, PNG или WebP, до 4 МБ. Фото сохраняется в локальной базе.</p>
-    <div class="actions">${submit('Сохранить фотоотчёт')}</div></form>`,back('family'));
+    <div class="actions">${submit('Отправить фотоотчёт')}</div></form>`,{back:url('account'),backText:'В личный кабинет'});
 }
-function uploadDone(receipt) {
+function uploadDone() {
   return wrap('Получение подтверждено',`<section class="panel glass"><div class="success-icon">${icon('check')}</div>
-    <p>Фотоотчёт сохранён. Статус передачи обновлён.</p><div class="actions">${button('Открыть отчёт',url('report',receipt))}</div></section>`);
+    <p>Фотоотчёт отправлен, а статус передачи обновлён.</p><div class="actions">${button('В личный кабинет',url('account'))}</div></section>`);
 }
-function staff({applications}) {
-  return wrap('Заявки семей',`<div class="stack"><div class="actions">${button('Передача вещей',url('handling'),'secondary')}</div>
-    ${applications.map(item=>`<article class="panel glass"><span class="pill">${item.published_id?'Опубликована':'Ожидает проверки'}</span>
-      <h2>${esc(item.item)}</h2><p>${name(item)} · ${esc(item.code)}</p><div class="actions">
-      ${item.published_id?button('Открыть анкету',url('profile',item.published_id),'secondary'):button('Проверить анкету',url('publish',item.code))}
-    </div></article>`).join('')||'<p class="panel glass">Пока заявок нет.</p>'}</div>`,{detail:'Учебный кабинет соцзащиты'});
-}
-function publish(item) {
-  if(!item) throw new Error('Заявка не найдена.');
-  if(item.published_id) return wrap('Анкета опубликована',button('Открыть анкету',url('profile',item.published_id)),back('staff'));
-  return wrap('Публикация анкеты',`<form class="panel glass" data-form="publish" data-code="${item.code}">
-    <h2>${esc(item.item)}</h2><p>${name(item)} · ${esc(item.city)} · ${esc(item.category)}</p>
-    <label class="field">Стоимость вещи, ₽<input name="total" type="number" min="1" max="100000" step="1" inputmode="numeric" required></label>
-    <div class="actions">${submit('Опубликовать в каталоге')}</div></form>`,back('staff'));
-}
-function handling({deliveries,stages}) {
-  return wrap('Передача вещей',`<div class="stack">${deliveries.map(item=>`
-    <form class="panel glass" data-form="advance" data-code="${item.code}" data-stage="${item.stage+1}">
-      <span class="pill">${esc(stages[item.stage])}</span><h2>${esc(item.item)}</h2>${codeLabel(item.code)}
-      ${item.has_photo?'<p>Фотоотчёт получен.</p>':''}<div class="actions">${item.stage<3?submit(stages[item.stage+1]):''}
-      ${button('Открыть отчёт',url('report',item.code),'secondary')}</div>
-    </form>`).join('')||'<p class="panel glass">Пока передач нет.</p>'}</div>`,back('staff'));
-}
-
-const pages={home,catalog,profile,methods,payment,bank,drop:goods,market,family,application,upload};
+const pages={home,catalog,profile,methods,payment,bank,drop:goods,market,application,demo};
 const personPages=new Set(['profile','methods','payment','bank','drop','market']);
-const familyPages=new Set(['family','application','application-done','upload','upload-done']);
+const donorPages=new Set(['catalog',...personPages,'done','payment-status','report']);
+const recipientPages=new Set(['family','application','application-done','upload','upload-done']);
 const accountPages=new Set(['login','register','account']);
 
 async function route(page,id) {
+  const requiredRole=donorPages.has(page)?'donor':recipientPages.has(page)?'recipient':null;
+  if(requiredRole&&!currentUser) return authForm(false,'Войдите в аккаунт, чтобы открыть этот раздел.');
+  if(requiredRole&&currentUser.role!==requiredRole) {
+    return wrap('Раздел недоступен',`<section class="panel glass"><p>Для этого раздела нужна роль «${roles[requiredRole]}».</p>
+      <div class="actions">${button('В личный кабинет',url('account'))}</div></section>`);
+  }
   if(page==='account'||(currentUser&&accountPages.has(page))) {
     try {
       const data=await api('account');
@@ -319,6 +335,12 @@ async function route(page,id) {
     }
   }
   if(page==='login'||page==='register') return authForm(page==='register');
+  if(page==='family') return application();
+  if(page==='upload') return upload(receiptCode.test(id||'')?id:'');
+  if(page==='upload-done'&&receiptCode.test(id||'')) {
+    await api(`photo-report/${id}`);
+    return uploadDone();
+  }
   if(personPages.has(page)) {
     const person=people.find(p=>p.id===id);
     if(!person) throw new Error('Анкета не найдена.');
@@ -326,7 +348,7 @@ async function route(page,id) {
   }
   if(Object.hasOwn(pages,page)) return pages[page]();
   if(page==='report'&&!id) return report();
-  if(['done','payment-status','report','upload-done'].includes(page)) {
+  if(['done','payment-status','report'].includes(page)) {
     if(!receiptCode.test(id||'')) throw new Error('Проверьте код заявки.');
     const data=await api(`reports/${id}`);
     if(page==='done') return done(data);
@@ -334,48 +356,45 @@ async function route(page,id) {
       if(data.kind!=='bank') throw new Error('Для этой заявки нет учебного взноса.');
       return paymentStatus(data);
     }
-    if(page==='upload-done'&&data.has_photo) return uploadDone(data.code);
     return report(data);
   }
   if(page==='application-done'&&applicationCode.test(id||'')) {
     return applicationDone((await api(`family/${id}`)).code);
   }
-  if(['staff','publish','handling'].includes(page)) {
-    const data=await api('staff');
-    if(page==='publish') return publish(data.applications.find(item=>item.code===id));
-    return page==='staff'?staff(data):handling(data);
-  }
   return home();
 }
 let renderVersion=0;
 let refreshCatalog=true;
-const initialAccount=api('auth/session').then(({user})=>showAccountLink(user),()=>null);
 async function render(moveFocus=false) {
   const version=++renderVersion;
   const [page='home',id]=location.hash.replace(/^#\/?/,'').split('/');
   let content;
   main.setAttribute('aria-busy','true');
   try {
-    if(refreshCatalog) {
-      [people]=await Promise.all([api('cases'),initialAccount]);
+    const {user}=await api('auth/session');
+    if(version!==renderVersion) return;
+    showAccountLink(user);
+    if(currentUser?.role==='donor'&&refreshCatalog&&(donorPages.has(page)||page==='home'||page==='')) {
+      people=await api('cases');
       refreshCatalog=false;
     }
     content=await route(page,id);
   } catch(error) {
-    const fallback=['report','done','payment-status'].includes(page)?'report':'catalog';
-    content=wrap('Не удалось открыть страницу',`<section class="panel glass"><p role="alert">${esc(error.message)}</p>
-      <div class="actions">${button(fallback==='report'?'Ввести код':'К каталогу',url(fallback))}
-      <button class="button secondary" type="button" data-retry>Повторить</button></div></section>`);
+    if(error.status===401) {
+      showAccountLink(null);
+      content=authForm(false,'Войдите в аккаунт, чтобы продолжить.');
+    } else {
+      content=wrap('Не удалось открыть страницу',`<section class="panel glass"><p role="alert">${esc(error.message)}</p>
+        <div class="actions">${button('В личный кабинет',url('account'))}
+        <button class="button secondary" type="button" data-retry>Повторить</button></div></section>`);
+    }
   }
   if(version!==renderVersion) return;
   main.innerHTML=content;
   document.body.classList.toggle('checkout-active',Boolean(main.querySelector('.checkout')));
   main.removeAttribute('aria-busy');
-  const nav=familyPages.has(page)?'family':accountPages.has(page)?'account':page;
-  for(const a of document.querySelectorAll('[data-nav]')) {
-    if(a.dataset.nav===nav)a.setAttribute('aria-current','page');
-    else a.removeAttribute('aria-current');
-  }
+  if(accountPages.has(page)) accountLink.setAttribute('aria-current','page');
+  else accountLink.removeAttribute('aria-current');
   const filters=document.getElementById('filters');
   if(filters)filterCatalog(filters);
   if(moveFocus){
@@ -425,9 +444,10 @@ main.addEventListener('submit',async event=>{
   control.disabled=true;
   try {
     let target;
-    if(['register','login','logout'].includes(type)) {
+    if(['register','login','logout','demo'].includes(type)) {
       if(type==='register'&&fields.password!==fields.confirmation) throw new Error('Введённые пароли не совпадают.');
-      const {user}=await api(`auth/${type}`,'POST',type==='logout'?{}:{login:fields.login,password:fields.password});
+      const {confirmation,...credentials}=fields;
+      const {user}=await api(`auth/${type}`,'POST',credentials);
       showAccountLink(user);
       target=url(user?'account':'login');
     } else if(type==='payment') {
@@ -458,13 +478,6 @@ main.addEventListener('submit',async event=>{
     } else if(type==='upload') {
       const result=await api('photo-report','POST',data);
       target=url('upload-done',result.receipt);
-    } else if(type==='publish') {
-      await api(`staff/publish/${form.dataset.code}`,'POST',{total:Number(fields.total)});
-      refreshCatalog=true;
-      target=url('staff');
-    } else if(type==='advance') {
-      await api(`staff/advance/${form.dataset.code}`,'POST',{stage:Number(form.dataset.stage)});
-      target=url('handling');
     }
     if(!target||location.hash!==startHash) return;
     if(target===startHash) render();

@@ -4,24 +4,27 @@ import sqlite3
 from contextlib import contextmanager
 from hashlib import sha256
 from pathlib import Path
-from secrets import token_urlsafe
+from secrets import compare_digest, token_urlsafe
 from time import time
 from uuid import uuid4
 
-from flask import Flask, abort, jsonify, request
+from flask import Flask, Response, abort, jsonify, request
 from werkzeug.security import check_password_hash, generate_password_hash
 
 
 ROOT = Path(__file__).resolve().parent
 MAX_PHOTO = 4 * 1024 * 1024
 SESSION_COOKIE = "school_portal_session"
+DEMO_COOKIE = "school_portal_demo"
 SESSION_SECONDS = 7 * 24 * 60 * 60
 LOGIN_PATTERN = re.compile(r"[a-zа-яё0-9._-]{3,30}")
+ROLES = ("donor", "recipient")
 SEED = (
     ("sasha", "Саша", 3, "Комсомольск-на-Амуре", "Школа № 1", "pack", "Рюкзак", "Школьный рюкзак", "Для начальной школы", 3490, 1000),
     ("zhenya", "Женя", 5, "Хабаровск", "Школа № 2", "uniform", "Форма", "Школьная форма", "Размер 38, рост 146 см", 4200, 1450),
     ("lesha", "Лёша", 2, "Комсомольск-на-Амуре", "Школа № 3", "stationery", "Канцелярия", "Набор для рисования", "Альбом и цветные карандаши", 1290, 340),
 )
+DEMO_CASES = {row[0]: row for row in SEED}
 CATEGORIES = {"Рюкзак": "pack", "Форма": "uniform", "Канцелярия": "stationery"}
 CITIES = {"Комсомольск-на-Амуре", "Хабаровск"}
 METHODS = {"drop": {"Принесу в пункт сбора", "Отправлю посылкой"}, "market": {"Ozon", "Wildberries"}}
@@ -44,7 +47,8 @@ CREATE TABLE IF NOT EXISTS photo_reports (
     receipt TEXT PRIMARY KEY REFERENCES contributions(code), photo BLOB NOT NULL
 );
 CREATE TABLE IF NOT EXISTS accounts (
-    id INTEGER PRIMARY KEY, login TEXT NOT NULL UNIQUE, password_hash TEXT NOT NULL
+    id INTEGER PRIMARY KEY, login TEXT NOT NULL UNIQUE, password_hash TEXT NOT NULL,
+    role TEXT NOT NULL DEFAULT 'donor' CHECK(role IN ('donor', 'recipient'))
 );
 CREATE TABLE IF NOT EXISTS account_sessions (
     token_hash TEXT PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
@@ -55,6 +59,13 @@ CREATE TABLE IF NOT EXISTS account_contributions (
     receipt TEXT NOT NULL UNIQUE REFERENCES contributions(code) ON DELETE CASCADE,
     PRIMARY KEY (user_id, receipt)
 );
+CREATE TABLE IF NOT EXISTS account_applications (
+    code TEXT PRIMARY KEY REFERENCES family_requests(code), user_id INTEGER NOT NULL REFERENCES accounts(id)
+);
+CREATE TABLE IF NOT EXISTS demo_accounts (
+    scope_hash TEXT NOT NULL, role TEXT NOT NULL, user_id INTEGER NOT NULL UNIQUE REFERENCES accounts(id),
+    PRIMARY KEY (scope_hash, role)
+);
 """
 
 
@@ -64,6 +75,7 @@ def create_portal(database=None):
     app = Flask(__name__, static_folder=str(ROOT / "portal"), static_url_path="/portal")
     app.config.update(MAX_CONTENT_LENGTH=MAX_PHOTO + 64 * 1024, TRUSTED_HOSTS=["127.0.0.1", "localhost"])
     unused_password_hash = generate_password_hash(token_urlsafe())
+    operator_token = os.environ.get("SCHOOL_PORTAL_OPERATOR_TOKEN", "")
 
     @contextmanager
     def connect():
@@ -78,9 +90,10 @@ def create_portal(database=None):
 
     with connect() as db:
         db.executescript(SCHEMA)
+        db.execute("BEGIN IMMEDIATE")
+        if "role" not in {row["name"] for row in db.execute("PRAGMA table_info(accounts)")}:
+            db.execute("ALTER TABLE accounts ADD COLUMN role TEXT NOT NULL DEFAULT 'donor' CHECK(role IN ('donor', 'recipient'))")
         db.executemany("INSERT OR IGNORE INTO cases VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", SEED)
-        db.execute("""INSERT OR IGNORE INTO family_requests VALUES
-                      ('DEMO-024', 'Ребёнок А.', 4, 'Хабаровск', 'Рюкзак', 'Школьный рюкзак', NULL)""")
 
     def write_data():
         body = request.get_json()
@@ -91,37 +104,77 @@ def create_portal(database=None):
     def message(text, status=200):
         return jsonify(error=text), status
 
-    def session_hash():
-        token = request.cookies.get(SESSION_COOKIE, "")
+    def cookie_hash(name):
+        token = request.cookies.get(name, "")
         if re.fullmatch(r"[a-zA-Z0-9_-]{43}", token):
             return sha256(token.encode("ascii")).hexdigest()
 
     def current_account(db):
-        digest = session_hash()
+        digest = cookie_hash(SESSION_COOKIE)
         if digest is not None:
-            return db.execute("""SELECT a.id, a.login FROM account_sessions s
-                                 JOIN accounts a ON a.id=s.user_id
+            return db.execute("""SELECT a.id, a.login, a.role, d.scope_hash FROM account_sessions s
+                                 JOIN accounts a ON a.id=s.user_id LEFT JOIN demo_accounts d ON d.user_id=a.id
                                  WHERE s.token_hash=? AND s.expires>?""", (digest, int(time()))).fetchone()
+
+    def public_user(user):
+        if user is not None:
+            demo = user["scope_hash"] is not None
+            return {"login": None if demo else user["login"], "role": user["role"], "demo": demo}
 
     def start_session(db, user, status):
         token = token_urlsafe(32)
         now = int(time())
-        db.execute("DELETE FROM account_sessions WHERE token_hash=? OR expires<=?", (session_hash(), now))
+        db.execute("DELETE FROM account_sessions WHERE token_hash=? OR expires<=?", (cookie_hash(SESSION_COOKIE), now))
         db.execute("INSERT INTO account_sessions VALUES (?, ?, ?)",
                    (sha256(token.encode("ascii")).hexdigest(), user["id"], now + SESSION_SECONDS))
-        response = jsonify(user={"login": user["login"]})
+        response = jsonify(user=public_user(user))
         response.set_cookie(SESSION_COOKIE, token, max_age=SESSION_SECONDS, httponly=True,
                             samesite="Lax", secure=request.is_secure)
         return response, status
 
-    def credentials():
-        data = write_data()
+    def credentials(data):
         login = data.get("login")
         password = data.get("password")
         login = login.strip().casefold() if isinstance(login, str) else ""
         if not LOGIN_PATTERN.fullmatch(login) or not isinstance(password, str) or not 1 <= len(password) <= 128:
             abort(400, "Проверьте логин и пароль.")
         return login, password
+
+    def require_role(db, role=None):
+        user = current_account(db)
+        if user is None:
+            abort(401, "Войдите в аккаунт, чтобы продолжить.")
+        if role and user["role"] != role:
+            abort(403, "Этот раздел доступен для другой роли.")
+        return user
+
+    def photo_type(payload):
+        if payload.startswith(b"\xff\xd8\xff"):
+            return "image/jpeg"
+        if payload.startswith(b"\x89PNG\r\n\x1a\n"):
+            return "image/png"
+        if payload.startswith(b"RIFF") and payload[8:12] == b"WEBP":
+            return "image/webp"
+
+    def recipient_deliveries(db, user, code=None):
+        return db.execute("""
+            SELECT c.code, c.stage, p.item,
+                   EXISTS(SELECT 1 FROM photo_reports r WHERE r.receipt=c.code) AS has_photo
+            FROM contributions c JOIN cases p ON p.id=c.case_id
+            WHERE c.stage>=2 AND (? IS NULL OR c.code=?) AND (
+                EXISTS(SELECT 1 FROM family_requests f JOIN account_applications a ON a.code=f.code
+                       WHERE f.published_id=c.case_id AND a.user_id=?)
+                OR EXISTS(SELECT 1 FROM account_contributions a JOIN demo_accounts d ON d.user_id=a.user_id
+                          WHERE a.receipt=c.code AND d.scope_hash=?)
+            ) ORDER BY c.rowid DESC LIMIT 20
+        """, (code, code, user["id"], user["scope_hash"])).fetchall()
+
+    def demo_cases(db, donor_id):
+        sample_additions = dict(db.execute("""
+            SELECT c.case_id, SUM(c.amount) FROM account_contributions a
+            JOIN contributions c ON c.code=a.receipt WHERE a.user_id=? GROUP BY c.case_id
+        """, (donor_id,)))
+        return {key: (row[-2], row[-1] + sample_additions.get(key, 0)) for key, row in DEMO_CASES.items()}
 
     @app.before_request
     def local_requests():
@@ -130,6 +183,11 @@ def create_portal(database=None):
         cross_site = request.headers.get("Sec-Fetch-Site") == "cross-site"
         if request.method == "POST" and (foreign_origin or cross_site):
             return message("Откройте форму на локальном сайте.", 403)
+        if request.path.startswith("/api/staff"):
+            expected = f"Bearer {operator_token}".encode()
+            candidate = request.headers.get("Authorization", "").encode()
+            if not operator_token or not compare_digest(candidate, expected):
+                abort(403, "Доступно оператору сайта.")
 
     @app.after_request
     def private_data(response):
@@ -138,6 +196,8 @@ def create_portal(database=None):
         return response
 
     @app.errorhandler(400)
+    @app.errorhandler(401)
+    @app.errorhandler(403)
     @app.errorhandler(404)
     @app.errorhandler(413)
     @app.errorhandler(415)
@@ -151,37 +211,69 @@ def create_portal(database=None):
     @app.get("/api/auth/session")
     def session_status():
         with connect() as db:
-            user = current_account(db)
-            return jsonify(user={"login": user["login"]} if user else None)
+            return jsonify(user=public_user(current_account(db)))
 
     @app.post("/api/auth/register")
     def register():
-        login, password = credentials()
+        data = write_data()
+        login, password = credentials(data)
+        role = data.get("role")
+        if role not in ROLES:
+            return message("Выберите роль аккаунта.", 400)
         if len(password) < 10:
             return message("Используйте пароль от 10 символов.", 400)
         password_hash = generate_password_hash(password)
         with connect() as db:
-            result = db.execute("INSERT INTO accounts (login, password_hash) VALUES (?, ?) ON CONFLICT(login) DO NOTHING",
-                                (login, password_hash))
+            result = db.execute("INSERT INTO accounts (login, password_hash, role) VALUES (?, ?, ?) ON CONFLICT(login) DO NOTHING",
+                                (login, password_hash, role))
             if result.rowcount == 0:
                 return message("Этот логин уже занят.", 409)
-            return start_session(db, {"login": login, "id": result.lastrowid}, 201)
+            return start_session(db, {"login": login, "id": result.lastrowid, "role": role, "scope_hash": None}, 201)
 
     @app.post("/api/auth/login")
     def login_account():
-        login, password = credentials()
+        login, password = credentials(write_data())
         with connect() as db:
-            user = db.execute("SELECT id, login, password_hash FROM accounts WHERE login=?", (login,)).fetchone()
+            user = db.execute("""SELECT id, login, password_hash, role, NULL AS scope_hash FROM accounts a
+                                 WHERE login=? AND NOT EXISTS(SELECT 1 FROM demo_accounts d WHERE d.user_id=a.id)""",
+                              (login,)).fetchone()
             password_hash = user["password_hash"] if user else unused_password_hash
             if not check_password_hash(password_hash, password) or user is None:
                 return message("Неверный логин или пароль.", 401)
             return start_session(db, user, 200)
 
+    @app.post("/api/auth/demo")
+    def demo_login():
+        role = write_data().get("role")
+        if role not in ROLES:
+            return message("Выберите роль демо-аккаунта.", 400)
+        scope = cookie_hash(DEMO_COOKIE)
+        new_token = token_urlsafe(32) if scope is None else None
+        if new_token:
+            scope = sha256(new_token.encode("ascii")).hexdigest()
+        with connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            accounts = dict(db.execute("SELECT role, user_id FROM demo_accounts WHERE scope_hash=?", (scope,)))
+            if not accounts:
+                for demo_role in ROLES:
+                    result = db.execute("INSERT INTO accounts (login, password_hash, role) VALUES (?, ?, ?)",
+                                        (f"demo-{demo_role}-{uuid4().hex}", unused_password_hash, demo_role))
+                    accounts[demo_role] = result.lastrowid
+                    db.execute("INSERT INTO demo_accounts VALUES (?, ?, ?)", (scope, demo_role, result.lastrowid))
+                receipt = uuid4().hex[:16].upper()
+                db.execute("INSERT INTO contributions VALUES (?, ?, 'sasha', 'drop', 0, 'Пункт сбора', 2)",
+                           (receipt, str(uuid4())))
+                db.execute("INSERT INTO account_contributions VALUES (?, ?)", (accounts["donor"], receipt))
+            response, status = start_session(db, {"id": accounts[role], "role": role, "scope_hash": scope}, 200)
+            response.set_cookie(DEMO_COOKIE, new_token or request.cookies[DEMO_COOKIE], max_age=SESSION_SECONDS,
+                                httponly=True, samesite="Lax", secure=request.is_secure)
+            return response, status
+
     @app.post("/api/auth/logout")
     def logout():
         write_data()
         with connect() as db:
-            db.execute("DELETE FROM account_sessions WHERE token_hash=?", (session_hash(),))
+            db.execute("DELETE FROM account_sessions WHERE token_hash=?", (cookie_hash(SESSION_COOKIE),))
         response = jsonify(user=None)
         response.delete_cookie(SESSION_COOKIE, httponly=True, samesite="Lax", secure=request.is_secure)
         return response
@@ -189,20 +281,34 @@ def create_portal(database=None):
     @app.get("/api/account")
     def account():
         with connect() as db:
-            user = current_account(db)
-            if user is None:
-                return message("Войдите, чтобы открыть личный кабинет.", 401)
+            user = require_role(db)
+            data = public_user(user)
+            if user["role"] == "recipient":
+                applications = db.execute("""
+                    SELECT f.code, f.item, f.published_id FROM family_requests f
+                    JOIN account_applications a ON a.code=f.code WHERE a.user_id=?
+                    ORDER BY f.rowid DESC LIMIT 20
+                """, (user["id"],)).fetchall()
+                deliveries = recipient_deliveries(db, user)
+                return jsonify(user=data, applications=[dict(row) for row in applications],
+                               deliveries=[dict(row) for row in deliveries])
             contributions = db.execute("""
                 SELECT c.code, c.kind, c.amount, c.stage, p.item FROM account_contributions a
                 JOIN contributions c ON c.code=a.receipt JOIN cases p ON p.id=c.case_id
                 WHERE a.user_id=? ORDER BY c.rowid DESC LIMIT 20
             """, (user["id"],)).fetchall()
-            return jsonify(user={"login": user["login"]}, history=[dict(row) for row in contributions], stages=STAGES)
+            return jsonify(user=data, history=[dict(row) for row in contributions], stages=STAGES)
 
     @app.get("/api/cases")
     def cases():
         with connect() as db:
-            return jsonify([dict(row) for row in db.execute("SELECT * FROM cases ORDER BY rowid")])
+            user = require_role(db, "donor")
+            if user["scope_hash"] is not None:
+                columns = "id name grade city school art category item need total raised".split()
+                totals = demo_cases(db, user["id"])
+                return jsonify([dict(zip(columns, (*row[:-2], *totals[key]))) for key, row in DEMO_CASES.items()])
+            rows = db.execute("SELECT * FROM cases ORDER BY rowid").fetchall()
+            return jsonify([dict(row) for row in rows])
 
     @app.post("/api/contributions")
     def contribute():
@@ -223,8 +329,8 @@ def create_portal(database=None):
             return message("Выберите анкету.", 400)
         with connect() as db:
             db.execute("BEGIN IMMEDIATE")
-            user = current_account(db)
-            user_id = user["id"] if user else None
+            user = require_role(db, "donor")
+            user_id = user["id"]
             duplicate = db.execute("SELECT * FROM contributions WHERE request_id=?", (attempt,)).fetchone()
             if duplicate:
                 owner = db.execute("SELECT user_id FROM account_contributions WHERE receipt=?",
@@ -233,31 +339,49 @@ def create_portal(database=None):
                         or (case_id, kind, amount, method) != tuple(duplicate[key] for key in ("case_id", "kind", "amount", "method"))):
                     return message("Эта форма уже сохранена. Откройте новую форму.", 409)
                 return jsonify(receipt=duplicate["code"])
-            case = db.execute("SELECT total, raised FROM cases WHERE id=?", (case_id,)).fetchone()
+            demo = user["scope_hash"] is not None
+            case = (demo_cases(db, user_id).get(case_id) if demo else
+                    db.execute("SELECT total, raised FROM cases WHERE id=?", (case_id,)).fetchone())
             if case is None:
                 abort(404, "Анкета не найдена.")
-            if amount and amount > case["total"] - case["raised"]:
+            total, raised = case
+            if amount and amount > total - raised:
                 return message("Сбор изменился. Вернитесь к анкете и проверьте остаток.", 409)
-            if amount:
+            if amount and not demo:
                 db.execute("UPDATE cases SET raised=raised+? WHERE id=?", (amount, case_id))
             code = uuid4().hex[:16].upper()
-            db.execute("INSERT INTO contributions VALUES (?, ?, ?, ?, ?, ?, 0)",
-                       (code, attempt, case_id, kind, amount, method))
-            if user_id is not None:
-                db.execute("INSERT INTO account_contributions (user_id, receipt) VALUES (?, ?)", (user_id, code))
+            stage = 2 if kind == "drop" and demo else 0
+            db.execute("INSERT INTO contributions VALUES (?, ?, ?, ?, ?, ?, ?)",
+                       (code, attempt, case_id, kind, amount, method, stage))
+            db.execute("INSERT INTO account_contributions (user_id, receipt) VALUES (?, ?)", (user_id, code))
         return jsonify(receipt=code), 201
 
     @app.get("/api/reports/<code>")
     def report(code):
         with connect() as db:
+            user = require_role(db, "donor")
             row = db.execute("""SELECT c.code, c.kind, c.amount, c.method, c.stage,
                                 p.id AS case_id, p.item,
                                 EXISTS(SELECT 1 FROM photo_reports r WHERE r.receipt=c.code) AS has_photo
                                 FROM contributions c
-                                JOIN cases p ON p.id=c.case_id WHERE c.code=?""", (code.upper(),)).fetchone()
+                                JOIN cases p ON p.id=c.case_id
+                                JOIN account_contributions a ON a.receipt=c.code AND a.user_id=?
+                                WHERE c.code=?""", (user["id"], code.upper())).fetchone()
         if row is None:
             abort(404, "По этому коду запись не найдена.")
         return jsonify({**dict(row), "stages": STAGES})
+
+    @app.get("/api/reports/<code>/photo")
+    def report_photo(code):
+        with connect() as db:
+            user = require_role(db, "donor")
+            row = db.execute("""SELECT r.photo FROM photo_reports r
+                                JOIN account_contributions a ON a.receipt=r.receipt AND a.user_id=?
+                                WHERE r.receipt=?""", (user["id"], code.upper())).fetchone()
+        if row is None:
+            abort(404, "Фотоотчёт не найден.")
+        return Response(row["photo"], mimetype=photo_type(row["photo"]),
+                        headers={"X-Content-Type-Options": "nosniff"})
 
     @app.post("/api/family")
     def family():
@@ -272,14 +396,18 @@ def create_portal(database=None):
             return message("Проверьте условное имя, класс, город и категорию.", 400)
         code = "F-" + uuid4().hex[:10].upper()
         with connect() as db:
+            user = require_role(db, "recipient")
             db.execute("INSERT INTO family_requests VALUES (?, ?, ?, ?, ?, ?, NULL)",
                        (code, name, grade, city, category, item))
+            db.execute("INSERT INTO account_applications VALUES (?, ?)", (code, user["id"]))
         return jsonify(code=code), 201
 
     @app.get("/api/family/<code>")
     def family_status(code):
         with connect() as db:
-            row = db.execute("SELECT code FROM family_requests WHERE code=?", (code.upper(),)).fetchone()
+            user = require_role(db, "recipient")
+            row = db.execute("SELECT code FROM account_applications WHERE code=? AND user_id=?",
+                             (code.upper(), user["id"])).fetchone()
         if row is None:
             abort(404, "Заявка не найдена.")
         return jsonify(code=row["code"])
@@ -291,25 +419,39 @@ def create_portal(database=None):
         payload = photo.stream.read(MAX_PHOTO + 1) if photo else b""
         if len(payload) > MAX_PHOTO:
             return message("Фото должно занимать до 4 МБ.", 413)
-        if not (payload.startswith((b"\xff\xd8\xff", b"\x89PNG\r\n\x1a\n")) or
-                payload.startswith(b"RIFF") and payload[8:12] == b"WEBP"):
+        if photo_type(payload) is None:
             return message("Прикрепите фото в формате JPG, PNG или WebP.", 400)
         with connect() as db:
             db.execute("BEGIN IMMEDIATE")
-            row = db.execute("SELECT stage FROM contributions WHERE code=?", (code,)).fetchone()
-            if row is None or row["stage"] < 2:
-                return message("Проверьте код. Фотоотчёт можно добавить после передачи вещи в соцзащиту.", 400)
+            user = require_role(db, "recipient")
+            if not recipient_deliveries(db, user, code):
+                return message("В вашем кабинете нет готовой к отчёту передачи с этим кодом.", 404)
             db.execute("INSERT INTO photo_reports VALUES (?, ?) ON CONFLICT(receipt) DO NOTHING", (code, payload))
             db.execute("UPDATE contributions SET stage=3 WHERE code=?", (code,))
         return jsonify(receipt=code)
 
+    @app.get("/api/photo-report/<code>")
+    def photo_status(code):
+        with connect() as db:
+            user = require_role(db, "recipient")
+            deliveries = recipient_deliveries(db, user, code.upper())
+            if not deliveries or not deliveries[0]["has_photo"]:
+                abort(404, "Фотоотчёт не найден.")
+            return jsonify(receipt=deliveries[0]["code"])
+
     @app.get("/api/staff")
     def staff():
         with connect() as db:
-            applications = db.execute("SELECT * FROM family_requests ORDER BY rowid DESC").fetchall()
+            applications = db.execute("""SELECT f.* FROM family_requests f
+                                        WHERE NOT EXISTS(SELECT 1 FROM account_applications a
+                                            JOIN demo_accounts d ON d.user_id=a.user_id WHERE a.code=f.code)
+                                        ORDER BY f.rowid DESC""").fetchall()
             deliveries = db.execute("""SELECT c.code, c.stage, p.item,
                                     EXISTS(SELECT 1 FROM photo_reports r WHERE r.receipt=c.code) AS has_photo
-                                    FROM contributions c JOIN cases p ON p.id=c.case_id ORDER BY c.rowid DESC""").fetchall()
+                                    FROM contributions c JOIN cases p ON p.id=c.case_id
+                                    WHERE NOT EXISTS(SELECT 1 FROM account_contributions a
+                                        JOIN demo_accounts d ON d.user_id=a.user_id WHERE a.receipt=c.code)
+                                    ORDER BY c.rowid DESC""").fetchall()
         return jsonify(applications=[dict(row) for row in applications], deliveries=[dict(row) for row in deliveries],
                        stages=STAGES)
 
@@ -321,7 +463,9 @@ def create_portal(database=None):
             return message("Укажите стоимость от 1 до 100 000 ₽.", 400)
         with connect() as db:
             db.execute("BEGIN IMMEDIATE")
-            row = db.execute("SELECT * FROM family_requests WHERE code=?", (code,)).fetchone()
+            row = db.execute("""SELECT * FROM family_requests WHERE code=? AND NOT EXISTS(
+                                SELECT 1 FROM account_applications a JOIN demo_accounts d ON d.user_id=a.user_id
+                                WHERE a.code=family_requests.code)""", (code,)).fetchone()
             if row is None:
                 abort(404, "Заявка не найдена.")
             if row["published_id"]:
@@ -339,7 +483,9 @@ def create_portal(database=None):
         if type(stage) is not int or not 1 <= stage <= 3:
             return message("Выберите следующий этап.", 400)
         with connect() as db:
-            result = db.execute("UPDATE contributions SET stage=? WHERE code=? AND stage=?", (stage, code, stage - 1))
+            result = db.execute("""UPDATE contributions SET stage=? WHERE code=? AND stage=? AND NOT EXISTS(
+                                SELECT 1 FROM account_contributions a JOIN demo_accounts d ON d.user_id=a.user_id
+                                WHERE a.receipt=contributions.code)""", (stage, code, stage - 1))
             if result.rowcount == 0:
                 return message("Статус изменился. Откройте карточку передачи снова.", 409)
         return jsonify(stage=stage)
